@@ -234,4 +234,29 @@ export interface TrafoManagementRecord {
   createdAt: string;
 }
 
+export type UsulanUlpKategori = 'USULAN PERLUASAN' | 'USULAN PERBAIKAN';
 
+export const USULAN_ULP_KATEGORI_OPTIONS: UsulanUlpKategori[] = [
+  'USULAN PERLUASAN',
+  'USULAN PERBAIKAN',
+];
+
+export interface UsulanUlpUploadedFile {
+  fileId: string;
+  fileName: string;
+  webViewLink: string;
+}
+
+export interface UsulanUlpReport {
+  id: string;
+  timestampInput: string; // YYYY-MM-DD HH:mm:ss
+  tanggalUsulan: string; // YYYY-MM-DD
+  kategoriUsulan: UsulanUlpKategori;
+  judulUsulan: string;
+  koordinatUsulan: string;
+  namaPenginput: string;
+  driveFolderId?: string;
+  driveFolderUrl?: string;
+  fotoLinks: UsulanUlpUploadedFile[];
+  statusUsulan?: string;
+}

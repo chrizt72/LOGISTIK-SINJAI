@@ -31,6 +31,7 @@ import {
   Package,
   Wrench,
   ClipboardCheck,
+  FilePlus2,
   ExternalLink,
   ShieldAlert,
   Smartphone,
@@ -45,11 +46,13 @@ import {
   YantekRealisasiReport,
   HvbRealisasiReport,
   HvbEvidenRecord,
+  UsulanUlpReport,
   YantekDatabaseSegment,
 } from './types/warehouse';
 import { DEFAULT_TEKNIK_SINJAI_DATA } from './data/teknikSinjaiDatabase';
 import { RealisasiYantekView } from './components/RealisasiYantekView';
 import { RealisasiHvbView } from './components/RealisasiHvbView';
+import { UsulanUlpView } from './components/UsulanUlpView';
 import {
   playScanSuccessBeep,
   playScanErrorAlarm,
@@ -113,17 +116,21 @@ import {
   mimsRowToSheetValues,
   syncYantekReportsToAllTeknikSheets,
   syncHvbReportsToAllTeknikSheets,
+  syncUsulanReportsToAllTeknikSheets,
   getStoredHvbEvidenRecords,
   saveStoredHvbEvidenRecords,
+  getStoredUsulanUlpReports,
+  saveStoredUsulanUlpReports,
 } from './services/googleWorkspace';
 
-type ActiveModule = 'logistik' | 'yantek' | 'hvb';
+type ActiveModule = 'logistik' | 'yantek' | 'hvb' | 'usulan';
 type ActiveSection =
   | 'masuk'
   | 'keluar'
   | 'rekap'
   | 'yantek'
   | 'hvb'
+  | 'usulan'
   | 'spreadsheet'
   | 'riwayat';
 
@@ -233,6 +240,9 @@ export default function App() {
   const [hvbReports, setHvbReports] = useState<HvbRealisasiReport[]>([]);
   const [hvbEvidenList, setHvbEvidenList] = useState<HvbEvidenRecord[]>(() =>
     getStoredHvbEvidenRecords()
+  );
+  const [usulanUlpReports, setUsulanUlpReports] = useState<UsulanUlpReport[]>(() =>
+    getStoredUsulanUlpReports()
   );
   const [yantekSegments, setYantekSegments] = useState<YantekDatabaseSegment[]>(
     DEFAULT_TEKNIK_SINJAI_DATA.segments
@@ -406,6 +416,10 @@ export default function App() {
               setHvbEvidenList(cached.hvbEvidenList);
               saveStoredHvbEvidenRecords(cached.hvbEvidenList);
             }
+            if (Array.isArray(cached.usulanUlpReports)) {
+              setUsulanUlpReports(cached.usulanUlpReports);
+              saveStoredUsulanUlpReports(cached.usulanUlpReports);
+            }
           }
         } catch {
           // Ignore local cache parse error
@@ -425,6 +439,10 @@ export default function App() {
       if (Array.isArray(data.hvbEvidenList)) {
         setHvbEvidenList(data.hvbEvidenList);
         saveStoredHvbEvidenRecords(data.hvbEvidenList);
+      }
+      if (Array.isArray(data.usulanUlpReports)) {
+        setUsulanUlpReports(data.usulanUlpReports);
+        saveStoredUsulanUlpReports(data.usulanUlpReports);
       }
       if (Array.isArray(data.yantekSegments) && data.yantekSegments.length > 0) {
         setYantekSegments(data.yantekSegments);
@@ -453,6 +471,10 @@ export default function App() {
   }, [hvbEvidenList]);
 
   useEffect(() => {
+    saveStoredUsulanUlpReports(usulanUlpReports);
+  }, [usulanUlpReports]);
+
+  useEffect(() => {
     if (isLoading || hasBackendServerRef.current) return;
     try {
       localStorage.setItem(
@@ -463,12 +485,21 @@ export default function App() {
           yantekReports,
           hvbReports,
           hvbEvidenList,
+          usulanUlpReports,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [isLoading, rows, eksekusiMimsRows, yantekReports, hvbReports, hvbEvidenList]);
+  }, [
+    isLoading,
+    rows,
+    eksekusiMimsRows,
+    yantekReports,
+    hvbReports,
+    hvbEvidenList,
+    usulanUlpReports,
+  ]);
 
   useEffect(() => {
     fetchWarehouseData();
@@ -662,9 +693,10 @@ export default function App() {
     setIsLoginPageOpen(true);
   };
 
-  // Auto-sync saved Yantek & HVB reports whenever accessToken is active and reports are loaded
+  // Auto-sync saved Yantek, HVB & Usulan ULP reports whenever accessToken is active and reports are loaded
   const lastSyncedYantekTokenKeyRef = useRef<string>('');
   const lastSyncedHvbTokenKeyRef = useRef<string>('');
+  const lastSyncedUsulanTokenKeyRef = useRef<string>('');
   useEffect(() => {
     if (!accessToken || needsAuth || isLoading) {
       return;
@@ -690,7 +722,23 @@ export default function App() {
         }
       );
     }
-  }, [accessToken, needsAuth, isLoading, hvbReports, hvbEvidenList, yantekReports]);
+
+    const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}`;
+    if (usulanUlpReports.length > 0 && lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
+      lastSyncedUsulanTokenKeyRef.current = usulanKey;
+      syncUsulanReportsToAllTeknikSheets(accessToken, usulanUlpReports).catch(() => {
+        lastSyncedUsulanTokenKeyRef.current = '';
+      });
+    }
+  }, [
+    accessToken,
+    needsAuth,
+    isLoading,
+    hvbReports,
+    hvbEvidenList,
+    yantekReports,
+    usulanUlpReports,
+  ]);
 
   // Auto-discover, format, and repair date columns in LOGISTIK SINJAI spreadsheet when accessToken is active
   const formattedSpreadsheetIdsRef = useRef<Set<string>>(new Set());
@@ -2110,8 +2158,10 @@ export default function App() {
         setActiveSection('masuk');
       } else if (mod === 'yantek') {
         setActiveSection('yantek');
-      } else {
+      } else if (mod === 'hvb') {
         setActiveSection('hvb');
+      } else {
+        setActiveSection('usulan');
       }
       setIsLoginPageOpen(false);
     };
@@ -2563,6 +2613,28 @@ export default function App() {
                 <Lock className="w-4 h-4 text-slate-200 shrink-0" />
               )}
             </button>
+
+            <button
+              type="button"
+              disabled={!isGoogleAuthenticated}
+              aria-disabled={!isGoogleAuthenticated}
+              onClick={() => handleEnterModule('usulan')}
+              className={`w-full min-h-[52px] px-4 py-3 text-left text-white bg-[#0f766e] rounded-xl transition-colors flex items-center justify-between gap-3 shadow-sm ${
+                isGoogleAuthenticated
+                  ? 'hover:bg-[#115e59] cursor-pointer'
+                  : 'cursor-not-allowed'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <FilePlus2 className="w-5 h-5 text-[#facc15] shrink-0" />
+                <div className="text-sm font-bold leading-tight">Usulan ULP</div>
+              </div>
+              {isGoogleAuthenticated ? (
+                <LogIn className="w-4 h-4 text-[#facc15] shrink-0" />
+              ) : (
+                <Lock className="w-4 h-4 text-slate-200 shrink-0" />
+              )}
+            </button>
           </div>
 
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400">
@@ -2697,8 +2769,10 @@ export default function App() {
               setActiveSection('masuk');
             } else if (selectedModule === 'yantek') {
               setActiveSection('yantek');
-            } else {
+            } else if (selectedModule === 'hvb') {
               setActiveSection('hvb');
+            } else {
+              setActiveSection('usulan');
             }
           }}
           className="min-w-0 flex items-center gap-2 text-xs sm:text-base font-bold tracking-tight text-[#083d54] dark:text-white whitespace-nowrap font-display"
@@ -2782,6 +2856,16 @@ export default function App() {
               Realisasi HAR Volume Based
             </button>
           )}
+
+          {selectedModule === 'usulan' && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('usulan')}
+              className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 border-[#0f766e] text-[#083d54] dark:text-white font-semibold"
+            >
+              Usulan ULP
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: Actions */}
@@ -2824,7 +2908,9 @@ export default function App() {
                     ? 'Monitoring & Rekap Stok Material'
                     : selectedModule === 'yantek'
                     ? 'Realisasi Harian Yantek'
-                    : 'Realisasi HAR Volume Based'}
+                    : selectedModule === 'hvb'
+                    ? 'Realisasi HAR Volume Based'
+                    : 'Usulan ULP'}
                 </h1>
                 <div className="flex items-center gap-1.5 md:hidden shrink-0">
                   <PWAInstallButton />
@@ -4684,6 +4770,39 @@ export default function App() {
         )}
 
         {/* ===================================================================
+            SECTION 3D: MENU USULAN ULP
+        ==================================================================== */}
+        {selectedModule === 'usulan' && (
+          <UsulanUlpView
+            reports={usulanUlpReports}
+            accessToken={accessToken}
+            needsAuth={needsAuth}
+            onReportCreated={(_newReport, allReports) => {
+              setUsulanUlpReports(allReports);
+            }}
+            onDeleteReport={async (reportId) => {
+              setUsulanUlpReports((prev) => prev.filter((r) => r.id !== reportId));
+              try {
+                const res = await fetch(`/api/usulan/reports/${encodeURIComponent(reportId)}`, {
+                  method: 'DELETE',
+                });
+                const rawText = await res.text();
+                const trimmed = rawText.trim();
+                if (trimmed && !trimmed.startsWith('<')) {
+                  const data = JSON.parse(trimmed);
+                  if (Array.isArray(data.reports)) {
+                    setUsulanUlpReports(data.reports);
+                  }
+                }
+              } catch {
+                // Ignore if static/offline
+              }
+            }}
+            onTriggerSound={triggerSound}
+          />
+        )}
+
+        {/* ===================================================================
             SECTION 4: RIWAYAT TRANSAKSI & LOG PERINGATAN SCAN QR (MENU LOGISTIK ONLY)
         ==================================================================== */}
         {selectedModule === 'logistik' && activeSection === 'riwayat' && (
@@ -4908,21 +5027,35 @@ export default function App() {
             <button
               type="button"
               onClick={() =>
-                setActiveSection(selectedModule === 'yantek' ? 'yantek' : 'hvb')
+                setActiveSection(
+                  selectedModule === 'yantek'
+                    ? 'yantek'
+                    : selectedModule === 'hvb'
+                    ? 'hvb'
+                    : 'usulan'
+                )
               }
               className={`min-h-[44px] py-1 flex flex-col items-center justify-center rounded-xl font-bold shadow-2xs ${
                 selectedModule === 'yantek'
                   ? 'bg-orange-50 dark:bg-orange-950/60 text-[#ea580c] dark:text-orange-300'
+                  : selectedModule === 'usulan'
+                  ? 'bg-teal-50 dark:bg-teal-950/60 text-[#0f766e] dark:text-teal-300'
                   : 'bg-cyan-50 dark:bg-cyan-950/60 text-[#0b4f6c] dark:text-cyan-300'
               }`}
             >
               {selectedModule === 'yantek' ? (
                 <Wrench className="w-[18px] h-[18px]" />
+              ) : selectedModule === 'usulan' ? (
+                <FilePlus2 className="w-[18px] h-[18px]" />
               ) : (
                 <ClipboardCheck className="w-[18px] h-[18px]" />
               )}
               <span className="text-[10px] leading-tight tracking-tight mt-0.5 whitespace-nowrap">
-                {selectedModule === 'yantek' ? 'Realisasi Yantek' : 'Realisasi HVB'}
+                {selectedModule === 'yantek'
+                  ? 'Realisasi Yantek'
+                  : selectedModule === 'usulan'
+                  ? 'Usulan ULP'
+                  : 'Realisasi HVB'}
               </span>
             </button>
 

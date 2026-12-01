@@ -15,6 +15,8 @@ import {
   HvbRealisasiReport,
   HvbEvidenRecord,
   HvbEvidenUploadedFile,
+  UsulanUlpReport,
+  UsulanUlpUploadedFile,
   YantekDatabaseSegment,
   TrafoManagementRecord,
 } from '../types/warehouse';
@@ -2646,10 +2648,158 @@ export async function uploadHvbEvidenPhotoToDrive(
 }
 
 // ============================================================================
+// INTEGRASI GOOGLE DRIVE & SHEET "USULAN" (gid=881646096) — MENU USULAN ULP
+// ============================================================================
+
+export const USULAN_SHEET_GID = 881646096;
+export const USULAN_STORAGE_KEY = 'simlog_sinjai_usulan_ulp_v1';
+export const USULAN_DRIVE_ROOT_FOLDER_NAME = 'USULAN ULP';
+
+export const USULAN_SHEET_HEADERS = [
+  'WAKTU INPUT',
+  'TANGGAL USULAN',
+  'KATEGORI USULAN',
+  'JUDUL USULAN',
+  'LINK FOTO USULAN',
+  'KOORDINAT USULAN',
+  'NAMA PENGINPUT',
+  'STATUS USULAN',
+];
+
+export function getStoredUsulanUlpReports(): UsulanUlpReport[] {
+  try {
+    const raw = localStorage.getItem(USULAN_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredUsulanUlpReports(reports: UsulanUlpReport[]): void {
+  try {
+    localStorage.setItem(USULAN_STORAGE_KEY, JSON.stringify(reports));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+const inFlightUsulanFolderByDate = new Map<
+  string,
+  Promise<{ folderId: string; folderUrl: string; folderName: string; created: boolean }>
+>();
+
+export async function ensureUsulanUlpDateFolder(
+  accessToken: string,
+  tanggalUsulan: string
+): Promise<{ folderId: string; folderUrl: string; folderName: string; created: boolean }> {
+  const folderName = normalizeEvidenDateKey(tanggalUsulan);
+  const existingPromise = inFlightUsulanFolderByDate.get(folderName);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const runEnsure = (async () => {
+    let rootFolder = await findDriveFolderByName(accessToken, USULAN_DRIVE_ROOT_FOLDER_NAME);
+    if (!rootFolder) {
+      rootFolder = await createDriveFolder(accessToken, USULAN_DRIVE_ROOT_FOLDER_NAME);
+    }
+
+    let dateFolder = await findDriveFolderByName(accessToken, folderName, rootFolder.id);
+    let created = false;
+    if (!dateFolder) {
+      dateFolder = await createDriveFolder(accessToken, folderName, rootFolder.id);
+      created = true;
+    }
+
+    const folderUrl =
+      dateFolder.webViewLink || `https://drive.google.com/drive/folders/${dateFolder.id}`;
+
+    // Best-effort share read access so officers opening links from the USULAN sheet can view photos
+    await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        dateFolder.id
+      )}/permissions?supportsAllDrives=true`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          role: 'reader',
+          type: 'anyone',
+        }),
+      }
+    ).catch(() => {});
+
+    return {
+      folderId: dateFolder.id,
+      folderUrl,
+      folderName,
+      created,
+    };
+  })();
+
+  inFlightUsulanFolderByDate.set(folderName, runEnsure);
+  try {
+    return await runEnsure;
+  } finally {
+    if (inFlightUsulanFolderByDate.get(folderName) === runEnsure) {
+      inFlightUsulanFolderByDate.delete(folderName);
+    }
+  }
+}
+
+export async function uploadUsulanUlpPhotoToDrive(
+  accessToken: string,
+  folderId: string,
+  fileBlob: Blob,
+  fileName: string,
+  description?: string
+): Promise<UsulanUlpUploadedFile> {
+  const uploaded = await uploadHvbEvidenPhotoToDrive(
+    accessToken,
+    folderId,
+    fileBlob,
+    fileName,
+    description
+  );
+  return {
+    fileId: uploaded.fileId,
+    fileName: uploaded.fileName,
+    webViewLink: uploaded.webViewLink,
+  };
+}
+
+export function usulanReportToSheetRow(report: UsulanUlpReport): string[] {
+  const photoUrls = (report.fotoLinks || [])
+    .map((f) => String(f?.webViewLink || '').trim())
+    .filter(Boolean);
+  const photoCellValue =
+    photoUrls.length > 0
+      ? photoUrls.join('\n')
+      : String(report.driveFolderUrl || '').trim() || '-';
+
+  return [
+    formatSheetTextDateCell(report.timestampInput, true),
+    formatSheetTextDateCell(report.tanggalUsulan, false),
+    report.kategoriUsulan || 'USULAN PERLUASAN',
+    report.judulUsulan || '-',
+    photoCellValue,
+    report.koordinatUsulan || '-',
+    report.namaPenginput || '-',
+    report.statusUsulan || 'TERKIRIM',
+  ];
+}
+
+// ============================================================================
 // INTEGRASI SPREADSHEET "TEKNIK_SINJAI":
 // - SHEET "DATA_BASE" (gid=0): PENYULANG, KEYPOINT, SEGMENT, PANJANG KMS, DETAIL PEKERJAAN
 // - SHEET "YANTEK" (gid=896667653): REALISASI HARIAN PEKERJAAN YANTEK
 // - SHEET "HVB" (gid=1954293988): REALISASI HARIAN HAR VOLUME BASED (HVB)
+// - SHEET "USULAN" (gid=881646096): USULAN ULP (PERLUASAN / PERBAIKAN)
 // ============================================================================
 
 export const YANTEK_DATABASE_GID = 0;
@@ -2793,8 +2943,10 @@ export function hvbReportToSheetRows(report: HvbRealisasiReport): string[][] {
 export interface TeknikSheetSyncOptions {
   syncYantek?: boolean;
   syncHvb?: boolean;
+  syncUsulan?: boolean;
   initDb?: boolean;
   hvbEvidenRecords?: HvbEvidenRecord[];
+  usulanReports?: UsulanUlpReport[];
 }
 
 export const KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS = [
@@ -2822,6 +2974,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
   const runOperation = (async () => {
     const shouldSyncYantek = options.syncYantek !== false;
     const shouldSyncHvb = options.syncHvb !== false;
+    const shouldSyncUsulan = options.syncUsulan === true;
     const shouldInitDb = options.initDb === true;
 
     let meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
@@ -3192,6 +3345,142 @@ export async function ensureAndFormatTeknikSinjaiSheets(
       }
     }
 
+    // ---------------------------------------------------------------------------
+    // 3B. Ensure Sheet "USULAN" (gid=881646096) when syncing Usulan ULP
+    // ---------------------------------------------------------------------------
+    if (
+      shouldSyncUsulan &&
+      !meta.sheets.some(
+        (s) =>
+          s.sheetId === USULAN_SHEET_GID ||
+          s.title.toUpperCase().trim() === 'USULAN'
+      )
+    ) {
+      invalidateSpreadsheetMetadataCache(spreadsheetId);
+      meta = await getSpreadsheetMetadata(accessToken, spreadsheetId, true);
+    }
+
+    const usulanSheetByGid = meta.sheets.find((s) => s.sheetId === USULAN_SHEET_GID);
+    const usulanSheetByTitle =
+      meta.sheets.find((s) => s.title.toUpperCase().trim() === 'USULAN') ||
+      meta.sheets.find((s) => s.title.toUpperCase().includes('USULAN'));
+    const usulanSheet = usulanSheetByGid || usulanSheetByTitle;
+
+    let usulanSheetTitle = usulanSheet ? usulanSheet.title : 'USULAN';
+    if (shouldSyncUsulan) {
+      try {
+        if (usulanSheet) {
+          const isGenericTitle = /^(SHEET\s*\d+|LEMBAR\s*\d+)$/i.test(usulanSheet.title.trim());
+          const canRenameToUsulan = isGenericTitle && !usedTitlesUpper.has('USULAN');
+          const needsGridExpand =
+            (usulanSheet.rowCount || 0) < 500 ||
+            (usulanSheet.columnCount || 0) < USULAN_SHEET_HEADERS.length;
+
+          if (canRenameToUsulan || needsGridExpand) {
+            const props: any = {
+              sheetId: usulanSheet.sheetId,
+              gridProperties: {
+                rowCount: Math.max(usulanSheet.rowCount || 0, 1500),
+                columnCount: Math.max(usulanSheet.columnCount || 0, USULAN_SHEET_HEADERS.length),
+                frozenRowCount: 1,
+              },
+            };
+            const fields = [
+              'gridProperties.rowCount',
+              'gridProperties.columnCount',
+              'gridProperties.frozenRowCount',
+            ];
+            if (canRenameToUsulan) {
+              props.title = 'USULAN';
+              fields.push('title');
+            }
+            const updateUsulanPropRes = await sheetsFetchWithRetry(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+                spreadsheetId
+              )}:batchUpdate`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  requests: [
+                    { updateSheetProperties: { properties: props, fields: fields.join(',') } },
+                  ],
+                }),
+              }
+            );
+            if (updateUsulanPropRes.ok && canRenameToUsulan) {
+              usulanSheetTitle = 'USULAN';
+              structureChanged = true;
+            }
+          }
+        } else {
+          structureChanged = true;
+          const props: any = {
+            title: 'USULAN',
+            gridProperties: {
+              rowCount: 1500,
+              columnCount: USULAN_SHEET_HEADERS.length,
+              frozenRowCount: 1,
+            },
+          };
+          if (!usedSheetIds.has(USULAN_SHEET_GID)) {
+            props.sheetId = USULAN_SHEET_GID;
+            usedSheetIds.add(USULAN_SHEET_GID);
+          }
+          const addUsulanRes = await sheetsFetchWithRetry(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+              spreadsheetId
+            )}:batchUpdate`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                requests: [{ addSheet: { properties: props } }],
+              }),
+            }
+          );
+          if (!addUsulanRes.ok) {
+            await sheetsFetchWithRetry(
+              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+                spreadsheetId
+              )}:batchUpdate`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  requests: [
+                    {
+                      addSheet: {
+                        properties: {
+                          title: 'USULAN',
+                          gridProperties: {
+                            rowCount: 1500,
+                            columnCount: USULAN_SHEET_HEADERS.length,
+                            frozenRowCount: 1,
+                          },
+                        },
+                      },
+                    },
+                  ],
+                }),
+              }
+            );
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
     // Only re-read metadata if a sheet was added or renamed
     if (structureChanged) {
       invalidateSpreadsheetMetadataCache(spreadsheetId);
@@ -3205,7 +3494,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
         meta.sheets.find(
           (s) =>
             s.sheetId === YANTEK_DATABASE_GID &&
-            !['YANTEK', 'HVB'].includes(s.title.toUpperCase().trim())
+            !['YANTEK', 'HVB', 'USULAN'].includes(s.title.toUpperCase().trim())
         )?.title ||
         dbSheetTitle;
       yantekSheetTitle =
@@ -3218,6 +3507,11 @@ export async function ensureAndFormatTeknikSinjaiSheets(
         meta.sheets.find((s) => s.title.toUpperCase().trim() === 'HVB')?.title ||
         meta.sheets.find((s) => s.title.toUpperCase().includes('HVB'))?.title ||
         hvbSheetTitle;
+      usulanSheetTitle =
+        meta.sheets.find((s) => s.sheetId === USULAN_SHEET_GID)?.title ||
+        meta.sheets.find((s) => s.title.toUpperCase().trim() === 'USULAN')?.title ||
+        meta.sheets.find((s) => s.title.toUpperCase().includes('USULAN'))?.title ||
+        usulanSheetTitle;
     }
 
     // ---------------------------------------------------------------------------
@@ -3927,6 +4221,271 @@ export async function ensureAndFormatTeknikSinjaiSheets(
       }
     }
 
+    // ---------------------------------------------------------------------------
+    // 7. Read existing rows in Sheet "USULAN" (gid=881646096), format empty sheet
+    //    header & column widths, merge with usulanReports, and write to A1
+    // ---------------------------------------------------------------------------
+    if (shouldSyncUsulan) {
+      const targetUsulanTabTitles: string[] = [];
+      const usulanGidTab = meta.sheets.find((s) => s.sheetId === USULAN_SHEET_GID);
+      if (usulanGidTab?.title) {
+        targetUsulanTabTitles.push(usulanGidTab.title);
+      }
+      const namedUsulanTab = meta.sheets.find((s) => s.title.toUpperCase().trim() === 'USULAN');
+      if (namedUsulanTab?.title && !targetUsulanTabTitles.includes(namedUsulanTab.title)) {
+        targetUsulanTabTitles.push(namedUsulanTab.title);
+      }
+      if (!targetUsulanTabTitles.includes(usulanSheetTitle)) {
+        targetUsulanTabTitles.push(usulanSheetTitle);
+      }
+
+      const incomingUsulanReports = Array.isArray(options.usulanReports)
+        ? options.usulanReports
+        : getStoredUsulanUlpReports();
+      const orderedUsulanReports = [...incomingUsulanReports].reverse();
+
+      for (const targetTab of targetUsulanTabTitles) {
+        const tabMeta = meta.sheets.find((s) => s.title === targetTab);
+        if (
+          tabMeta &&
+          ((tabMeta.columnCount || 0) < USULAN_SHEET_HEADERS.length ||
+            (tabMeta.rowCount || 0) < 500)
+        ) {
+          await sheetsFetchWithRetry(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+              spreadsheetId
+            )}:batchUpdate`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                requests: [
+                  {
+                    updateSheetProperties: {
+                      properties: {
+                        sheetId: tabMeta.sheetId,
+                        gridProperties: {
+                          rowCount: Math.max(tabMeta.rowCount || 0, 1500),
+                          columnCount: Math.max(
+                            tabMeta.columnCount || 0,
+                            USULAN_SHEET_HEADERS.length
+                          ),
+                          frozenRowCount: 1,
+                        },
+                      },
+                      fields:
+                        'gridProperties.rowCount,gridProperties.columnCount,gridProperties.frozenRowCount',
+                    },
+                  },
+                ],
+              }),
+            }
+          ).catch(() => {});
+        }
+
+        const usulanReadRange = encodeURIComponent(quoteSheetTab(targetTab));
+        const usulanReadRes = await sheetsFetchWithRetry(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}/values/${usulanReadRange}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        );
+
+        const existingSheetUsulanRows: string[][] = [];
+        const seenUsulanRowKeys = new Set<string>();
+        const makeUsulanTsKey = (r: string[]) =>
+          [r[0], r[2], r[3], r[6]].map(normalizeSheetKeyCell).join('|');
+        const makeUsulanContentKey = (r: string[]) =>
+          [r[1], r[2], r[3], r[5], r[6]].map(normalizeSheetKeyCell).join('|');
+
+        if (usulanReadRes.ok) {
+          const usulanData = await usulanReadRes.json().catch(() => ({}));
+          const rawVals: string[][] = Array.isArray(usulanData.values) ? usulanData.values : [];
+
+          for (let i = 0; i < rawVals.length; i++) {
+            const row = rawVals[i] || [];
+            const colA = String(row[0] || '').trim().toUpperCase();
+            const colB = String(row[1] || '').trim().toUpperCase();
+            const colC = String(row[2] || '').trim();
+            const colD = String(row[3] || '').trim();
+            if (
+              colA === 'WAKTU INPUT' ||
+              colA === 'WAKTU LAPORAN' ||
+              colA === 'TIMESTAMP' ||
+              colB === 'TANGGAL USULAN' ||
+              colB === 'TANGGAL' ||
+              (!colC && !colD)
+            ) {
+              continue;
+            }
+
+            const normalizedRow: string[] = [
+              formatSheetTextDateCell(row[0], true),
+              formatSheetTextDateCell(row[1], false),
+              String(row[2] ?? ''),
+              String(row[3] ?? ''),
+              String(row[4] ?? ''),
+              String(row[5] ?? ''),
+              String(row[6] ?? ''),
+              String(row[7] || 'TERKIRIM'),
+            ];
+
+            const tsKey = makeUsulanTsKey(normalizedRow);
+            const contentKey = makeUsulanContentKey(normalizedRow);
+            if (!seenUsulanRowKeys.has(tsKey) && !seenUsulanRowKeys.has(contentKey)) {
+              seenUsulanRowKeys.add(tsKey);
+              seenUsulanRowKeys.add(contentKey);
+              existingSheetUsulanRows.push(normalizedRow);
+            }
+          }
+        }
+
+        const appUsulanRows = orderedUsulanReports.map((r) => usulanReportToSheetRow(r));
+        const mergedUsulanRows: string[][] = [...existingSheetUsulanRows];
+        for (const appRow of appUsulanRows) {
+          const tsKey = makeUsulanTsKey(appRow);
+          const contentKey = makeUsulanContentKey(appRow);
+          if (!seenUsulanRowKeys.has(tsKey) && !seenUsulanRowKeys.has(contentKey)) {
+            seenUsulanRowKeys.add(tsKey);
+            seenUsulanRowKeys.add(contentKey);
+            mergedUsulanRows.push(appRow);
+          }
+        }
+
+        const usulanClearRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1:Z2000'));
+        await sheetsFetchWithRetry(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}/values/${usulanClearRange}:clear`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+          }
+        ).catch(() => {});
+
+        const usulanWriteRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1'));
+        const usulanPutRes = await sheetsFetchWithRetry(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}/values/${usulanWriteRange}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              majorDimension: 'ROWS',
+              values: [USULAN_SHEET_HEADERS, ...mergedUsulanRows],
+            }),
+          }
+        );
+
+        if (!usulanPutRes.ok) {
+          throw new Error(
+            await extractGoogleApiError(
+              usulanPutRes,
+              `Gagal menulis data Usulan ULP ke Sheet "${targetTab}"`
+            )
+          );
+        }
+
+        // Format header row & column widths cleanly on Sheet USULAN
+        if (tabMeta) {
+          const colWidths = [165, 130, 175, 290, 320, 190, 180, 125];
+          const formatRequests: any[] = [
+            {
+              updateSheetProperties: {
+                properties: {
+                  sheetId: tabMeta.sheetId,
+                  gridProperties: { frozenRowCount: 1 },
+                },
+                fields: 'gridProperties.frozenRowCount',
+              },
+            },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: tabMeta.sheetId,
+                  startRowIndex: 0,
+                  endRowIndex: 1,
+                  startColumnIndex: 0,
+                  endColumnIndex: USULAN_SHEET_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    backgroundColor: { red: 0.031, green: 0.239, blue: 0.329 },
+                    horizontalAlignment: 'CENTER',
+                    verticalAlignment: 'MIDDLE',
+                    wrapStrategy: 'WRAP',
+                    textFormat: {
+                      foregroundColor: { red: 1, green: 1, blue: 1 },
+                      bold: true,
+                      fontSize: 10,
+                    },
+                  },
+                },
+                fields:
+                  'userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)',
+              },
+            },
+            {
+              repeatCell: {
+                range: {
+                  sheetId: tabMeta.sheetId,
+                  startRowIndex: 1,
+                  endRowIndex: Math.max(mergedUsulanRows.length + 1, 2),
+                  startColumnIndex: 0,
+                  endColumnIndex: USULAN_SHEET_HEADERS.length,
+                },
+                cell: {
+                  userEnteredFormat: {
+                    verticalAlignment: 'MIDDLE',
+                    wrapStrategy: 'WRAP',
+                  },
+                },
+                fields: 'userEnteredFormat(verticalAlignment,wrapStrategy)',
+              },
+            },
+            ...colWidths.map((pixelSize, idx) => ({
+              updateDimensionProperties: {
+                range: {
+                  sheetId: tabMeta.sheetId,
+                  dimension: 'COLUMNS',
+                  startIndex: idx,
+                  endIndex: idx + 1,
+                },
+                properties: { pixelSize },
+                fields: 'pixelSize',
+              },
+            })),
+          ];
+
+          await sheetsFetchWithRetry(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+              spreadsheetId
+            )}:batchUpdate`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ requests: formatRequests }),
+            }
+          ).catch(() => {});
+        }
+      }
+    }
+
     return meta;
   })();
 
@@ -4223,6 +4782,133 @@ export async function syncHvbReportsToAllTeknikSheets(
   return runSync;
 }
 
+let inFlightUsulanSyncPromise: Promise<{
+  primaryMeta: SpreadsheetMetadata;
+  syncedCount: number;
+  files: DriveSpreadsheetFile[];
+}> | null = null;
+
+export async function syncUsulanReportsToAllTeknikSheets(
+  accessToken: string,
+  usulanReportsToSync: UsulanUlpReport[],
+  preferredSpreadsheetId?: string
+): Promise<{
+  primaryMeta: SpreadsheetMetadata;
+  syncedCount: number;
+  files: DriveSpreadsheetFile[];
+}> {
+  if (inFlightUsulanSyncPromise) {
+    try {
+      await inFlightUsulanSyncPromise;
+    } catch {
+      // Proceed with new sync even if previous failed
+    }
+  }
+
+  const runSync = (async () => {
+    try {
+      let files: DriveSpreadsheetFile[] = [];
+      try {
+        files = await listDriveSpreadsheets(accessToken);
+      } catch {
+        // Fallback to known TEKNIK SINJAI spreadsheet IDs even if Drive list fails
+      }
+      const matchingDriveFiles = findAllTeknikSinjaiSpreadsheets(files);
+
+      const exactMatches = matchingDriveFiles.filter(
+        (f) => normalizeSpreadsheetName(f.name) === 'TEKNIK SINJAI'
+      );
+
+      const candidateIds: string[] = [];
+      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+        if (!candidateIds.includes(knownId)) {
+          candidateIds.push(knownId);
+        }
+      }
+      if (preferredSpreadsheetId && !candidateIds.includes(preferredSpreadsheetId)) {
+        candidateIds.push(preferredSpreadsheetId);
+      }
+      for (const f of exactMatches) {
+        if (!candidateIds.includes(f.id)) {
+          candidateIds.push(f.id);
+        }
+      }
+      for (const f of matchingDriveFiles) {
+        if (!candidateIds.includes(f.id)) {
+          candidateIds.push(f.id);
+        }
+      }
+
+      if (candidateIds.length === 0) {
+        const createdMeta = await createNewTeknikSinjaiGoogleSheet(
+          accessToken,
+          'TEKNIK SINJAI',
+          [],
+          [],
+          undefined,
+          usulanReportsToSync
+        );
+        return {
+          primaryMeta: createdMeta,
+          syncedCount: 1,
+          files,
+        };
+      }
+
+      let primaryMeta: SpreadsheetMetadata | null = null;
+      let syncedCount = 0;
+      let lastError: any = null;
+
+      for (const id of candidateIds.slice(0, 5)) {
+        try {
+          const checkMeta = await getSpreadsheetMetadata(accessToken, id);
+          if (isLogistikSpreadsheetTitle(checkMeta.title)) {
+            continue;
+          }
+          const hasUsulanGid = checkMeta.sheets.some((s) => s.sheetId === USULAN_SHEET_GID);
+          const syncedMeta = await ensureAndFormatTeknikSinjaiSheets(
+            accessToken,
+            id,
+            [],
+            [],
+            {
+              syncYantek: false,
+              syncHvb: false,
+              syncUsulan: true,
+              initDb: false,
+              usulanReports: usulanReportsToSync,
+            }
+          );
+          syncedCount++;
+          if (!primaryMeta || hasUsulanGid) {
+            primaryMeta = syncedMeta;
+          }
+        } catch (err) {
+          lastError = err;
+        }
+      }
+
+      if (primaryMeta) {
+        return {
+          primaryMeta,
+          syncedCount,
+          files,
+        };
+      }
+
+      throw (
+        lastError ||
+        new Error('Gagal menyinkronkan data Usulan ULP ke Google Spreadsheet TEKNIK SINJAI.')
+      );
+    } finally {
+      inFlightUsulanSyncPromise = null;
+    }
+  })();
+
+  inFlightUsulanSyncPromise = runSync;
+  return runSync;
+}
+
 export async function readTeknikDatabaseFromGoogleSheet(
   accessToken: string,
   spreadsheetId: string
@@ -4335,7 +5021,8 @@ export async function createNewTeknikSinjaiGoogleSheet(
   title: string = 'TEKNIK SINJAI',
   reports: YantekRealisasiReport[] = [],
   hvbReports: HvbRealisasiReport[] = [],
-  hvbEvidenRecords?: HvbEvidenRecord[]
+  hvbEvidenRecords?: HvbEvidenRecord[],
+  usulanReports?: UsulanUlpReport[]
 ): Promise<SpreadsheetMetadata> {
   const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
     method: 'POST',
@@ -4379,6 +5066,17 @@ export async function createNewTeknikSinjaiGoogleSheet(
             },
           },
         },
+        {
+          properties: {
+            sheetId: USULAN_SHEET_GID,
+            title: 'USULAN',
+            gridProperties: {
+              rowCount: 1500,
+              columnCount: USULAN_SHEET_HEADERS.length,
+              frozenRowCount: 1,
+            },
+          },
+        },
       ],
     }),
   });
@@ -4397,7 +5095,14 @@ export async function createNewTeknikSinjaiGoogleSheet(
     spreadsheetId,
     reports,
     hvbReports,
-    { syncYantek: true, syncHvb: true, initDb: true, hvbEvidenRecords }
+    {
+      syncYantek: true,
+      syncHvb: true,
+      syncUsulan: Boolean(usulanReports && usulanReports.length > 0),
+      initDb: true,
+      hvbEvidenRecords,
+      usulanReports,
+    }
   );
 }
 

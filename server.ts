@@ -14,6 +14,7 @@ import type {
   YantekDatabaseSegment,
   YantekWorkItemInput,
   TrafoManagementRecord,
+  UsulanUlpReport,
 } from './src/types/warehouse.ts';
 import {
   parseTeknikSinjaiCsv,
@@ -39,6 +40,7 @@ const EXPORT_CSV_PATH = path.resolve(DATA_DIR, 'MATERIAL_MASUK.csv');
 const EXPORT_MIMS_CSV_PATH = path.resolve(DATA_DIR, 'MATERIAL_KELUAR.csv');
 const EXPORT_YANTEK_CSV_PATH = path.resolve(DATA_DIR, 'YANTEK.csv');
 const EXPORT_HVB_CSV_PATH = path.resolve(DATA_DIR, 'HVB.csv');
+const EXPORT_USULAN_CSV_PATH = path.resolve(DATA_DIR, 'USULAN.csv');
 
 function loadTeknikSinjaiDatabase(): {
   segments: YantekDatabaseSegment[];
@@ -72,6 +74,7 @@ interface WarehouseState {
   yantekReports?: YantekRealisasiReport[];
   hvbReports?: HvbRealisasiReport[];
   hvbEvidenList?: HvbEvidenRecord[];
+  usulanUlpReports?: UsulanUlpReport[];
   trafoRecords?: TrafoManagementRecord[];
   logs: ScanLogEntry[];
   counters: {
@@ -499,6 +502,33 @@ function buildHvbCsvContent(
   return lines.join('\r\n') + '\r\n';
 }
 
+function buildUsulanCsvContent(reports: UsulanUlpReport[]): string {
+  const header =
+    'WAKTU INPUT,TANGGAL USULAN,KATEGORI USULAN,JUDUL USULAN,LINK FOTO USULAN,KOORDINAT USULAN,NAMA PENGINPUT,STATUS USULAN';
+  const lines = [header];
+  for (const r of [...reports].reverse()) {
+    const fotoUrls = Array.isArray(r.fotoLinks)
+      ? r.fotoLinks
+          .map((f) => String(f?.webViewLink || '').trim())
+          .filter(Boolean)
+          .join(' | ')
+      : '';
+    const linkFoto = fotoUrls || String(r.driveFolderUrl || '').trim() || '-';
+    const cols = [
+      String(r.timestampInput || ''),
+      String(r.tanggalUsulan || ''),
+      String(r.kategoriUsulan || 'USULAN PERLUASAN'),
+      String(r.judulUsulan || ''),
+      linkFoto,
+      String(r.koordinatUsulan || ''),
+      String(r.namaPenginput || ''),
+      String(r.statusUsulan || 'TERKIRIM'),
+    ];
+    lines.push(cols.map((c) => escapeCsvCell(c)).join(','));
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+
 function saveState(state: WarehouseState): void {
   if (!Array.isArray(state.eksekusiMimsRows)) {
     state.eksekusiMimsRows = [];
@@ -511,6 +541,9 @@ function saveState(state: WarehouseState): void {
   }
   if (!Array.isArray(state.hvbEvidenList)) {
     state.hvbEvidenList = [];
+  }
+  if (!Array.isArray(state.usulanUlpReports)) {
+    state.usulanUlpReports = [];
   }
   state.rows.forEach((r: MaterialRow, idx: number) => {
     r.rowNumber = idx + 2;
@@ -541,6 +574,8 @@ function saveState(state: WarehouseState): void {
     fs.writeFileSync(EXPORT_YANTEK_CSV_PATH, yantekCsvContent, 'utf8');
     const hvbCsvContent = buildHvbCsvContent(state.hvbReports, state.hvbEvidenList);
     fs.writeFileSync(EXPORT_HVB_CSV_PATH, hvbCsvContent, 'utf8');
+    const usulanCsvContent = buildUsulanCsvContent(state.usulanUlpReports);
+    fs.writeFileSync(EXPORT_USULAN_CSV_PATH, usulanCsvContent, 'utf8');
   } catch (err) {
     console.warn('Warning: gagal menulis file state ke disk, tetap melanjutkan dengan memori:', err);
   }
@@ -553,6 +588,7 @@ function createCleanWarehouseState(): WarehouseState {
     yantekReports: [],
     hvbReports: [],
     hvbEvidenList: [],
+    usulanUlpReports: [],
     logs: [
       {
         id: `clean-log-${Date.now()}`,
@@ -600,6 +636,9 @@ function loadState(): WarehouseState {
         }
         if (!Array.isArray(parsed.hvbEvidenList)) {
           parsed.hvbEvidenList = [];
+        }
+        if (!Array.isArray(parsed.usulanUlpReports)) {
+          parsed.usulanUlpReports = [];
         }
         parsed.rows = parsed.rows.map((r, idx) => ({
           ...r,
@@ -708,6 +747,7 @@ async function startServer() {
       yantekReports: warehouseState.yantekReports || [],
       hvbReports: warehouseState.hvbReports || [],
       hvbEvidenList: warehouseState.hvbEvidenList || [],
+      usulanUlpReports: warehouseState.usulanUlpReports || [],
       yantekSegments: TEKNIK_DB.segments,
       yantekPekerjaanCatalog: TEKNIK_DB.pekerjaanCatalog,
       logs: warehouseState.logs.slice(0, 150),
@@ -1143,6 +1183,106 @@ async function startServer() {
     res.setHeader(
       'Content-Disposition',
       'attachment; filename="TEKNIK_SINJAI_HVB_gid1954293988.csv"'
+    );
+    res.send(csvData);
+  });
+
+  app.get('/api/usulan/reports', (_req, res) => {
+    res.json({
+      reports: warehouseState.usulanUlpReports || [],
+    });
+  });
+
+  app.post('/api/usulan/reports', (req, res) => {
+    const payload = req.body || {};
+    const rawKategori = String(payload.kategoriUsulan || '').trim().toUpperCase();
+    const kategoriUsulan: 'USULAN PERLUASAN' | 'USULAN PERBAIKAN' =
+      rawKategori === 'USULAN PERBAIKAN' ? 'USULAN PERBAIKAN' : 'USULAN PERLUASAN';
+    const judulUsulan = String(payload.judulUsulan || '').trim();
+    const koordinatUsulan = String(payload.koordinatUsulan || '').trim();
+    const namaPenginput = String(payload.namaPenginput || '').trim();
+
+    if (!judulUsulan) {
+      return res.status(400).json({
+        success: false,
+        message: 'Judul Usulan wajib diisi.',
+      });
+    }
+    if (!koordinatUsulan) {
+      return res.status(400).json({
+        success: false,
+        message: 'Koordinat Usulan wajib diisi atau diambil otomatis.',
+      });
+    }
+    if (!namaPenginput) {
+      return res.status(400).json({
+        success: false,
+        message: 'Nama Penginput wajib diisi.',
+      });
+    }
+
+    if (!Array.isArray(warehouseState.usulanUlpReports)) {
+      warehouseState.usulanUlpReports = [];
+    }
+
+    const fotoLinks = Array.isArray(payload.fotoLinks)
+      ? payload.fotoLinks.map((f: any) => ({
+          fileId: String(f?.fileId || ''),
+          fileName: String(f?.fileName || 'foto-usulan.jpg'),
+          webViewLink: String(f?.webViewLink || ''),
+        }))
+      : [];
+
+    const nowTs = formatNowTimestamp();
+    const newReport: UsulanUlpReport = {
+      id: String(payload.id || `USL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+      timestampInput: String(payload.timestampInput || nowTs),
+      tanggalUsulan: normalizeCsvDateKey(
+        payload.tanggalUsulan || new Date().toISOString().slice(0, 10)
+      ),
+      kategoriUsulan,
+      judulUsulan,
+      koordinatUsulan,
+      namaPenginput,
+      driveFolderId: payload.driveFolderId ? String(payload.driveFolderId) : undefined,
+      driveFolderUrl: payload.driveFolderUrl ? String(payload.driveFolderUrl) : undefined,
+      fotoLinks,
+      statusUsulan: String(payload.statusUsulan || 'TERKIRIM'),
+    };
+
+    warehouseState.usulanUlpReports = [
+      newReport,
+      ...warehouseState.usulanUlpReports.filter((r) => r.id !== newReport.id),
+    ];
+    saveState(warehouseState);
+
+    return res.json({
+      success: true,
+      report: newReport,
+      reports: warehouseState.usulanUlpReports,
+      message: `Usulan ULP (${newReport.kategoriUsulan}) "${newReport.judulUsulan}" berhasil disimpan.`,
+    });
+  });
+
+  app.delete('/api/usulan/reports/:id', (req, res) => {
+    const { id } = req.params;
+    if (!Array.isArray(warehouseState.usulanUlpReports)) {
+      warehouseState.usulanUlpReports = [];
+    }
+    warehouseState.usulanUlpReports = warehouseState.usulanUlpReports.filter((r) => r.id !== id);
+    saveState(warehouseState);
+    res.json({
+      success: true,
+      reports: warehouseState.usulanUlpReports,
+    });
+  });
+
+  app.get('/api/export/usulan-csv', (_req, res) => {
+    const csvData = buildUsulanCsvContent(warehouseState.usulanUlpReports || []);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="TEKNIK_SINJAI_USULAN_gid881646096.csv"'
     );
     res.send(csvData);
   });
