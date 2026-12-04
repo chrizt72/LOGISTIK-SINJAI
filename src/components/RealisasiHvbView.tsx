@@ -45,6 +45,11 @@ import {
   formatPemeliharaanKms,
   getRealisasiPemeliharaanDetails,
 } from '../utils/pemeliharaanCalculation';
+import {
+  SegmentRouteMeasureCard,
+  SegmentRouteMeasurementResult,
+} from './SegmentRouteMeasureCard';
+import { formatKmsDistance } from '../utils/routeDistance';
 
 interface RealisasiHvbViewProps {
   segments: YantekDatabaseSegment[];
@@ -108,6 +113,8 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
   const [koordinatAwal, setKoordinatAwal] = useState<string>('');
   const [koordinatAkhir, setKoordinatAkhir] = useState<string>('');
   const [isLocatingGps, setIsLocatingGps] = useState<'awal' | 'akhir' | null>(null);
+  const [routeMeasurement, setRouteMeasurement] =
+    useState<SegmentRouteMeasurementResult | null>(null);
 
   // Submission & Feedback state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -516,6 +523,8 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
         koordinatAwal: koordinatAwal.trim(),
         koordinatAkhir: koordinatAkhir.trim(),
         realisasiPemeliharaanKms: pemeliharaanSummary.realisasiPemeliharaanKms,
+        panjangRealisasiRuteKms: routeMeasurement?.realisasiRuteKms,
+        statusSegment: routeMeasurement?.statusSegment,
       };
       let updatedReports: HvbRealisasiReport[] = [savedReport, ...reports];
 
@@ -534,6 +543,8 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
             koordinatAwal: koordinatAwal.trim(),
             koordinatAkhir: koordinatAkhir.trim(),
             realisasiPemeliharaanKms: pemeliharaanSummary.realisasiPemeliharaanKms,
+            panjangRealisasiRuteKms: routeMeasurement?.realisasiRuteKms,
+            statusSegment: routeMeasurement?.statusSegment,
           }),
         });
 
@@ -572,6 +583,7 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
       setVolumeInput('');
       setKoordinatAwal('');
       setKoordinatAkhir('');
+      setRouteMeasurement(null);
       setCompletedReportModal(savedReport);
     } catch (err: any) {
       if (onTriggerSound) onTriggerSound('error');
@@ -1127,6 +1139,15 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
               </div>
             </div>
 
+            <SegmentRouteMeasureCard
+              koordinatAwal={koordinatAwal}
+              koordinatAkhir={koordinatAkhir}
+              panjangSegmentKms={confirmedSegment?.panjangKms || ''}
+              segmentName={confirmedSegment?.segment}
+              accentColor="emerald"
+              onMeasured={setRouteMeasurement}
+            />
+
             <div className="pt-2 flex items-center justify-end border-t border-slate-200 dark:border-slate-800">
               <button
                 type="submit"
@@ -1301,6 +1322,44 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
                       (Perampalan Pohon: {formatPemeliharaanKms(pemeliharaanDetails.volumePerampalan)} + Penebangan Pohon: {formatPemeliharaanKms(pemeliharaanDetails.volumePenebangan)}) × 0,1 = {formatPemeliharaanKms(totalPemeliharaanKms)} KMS
                     </div>
                   </div>
+
+                  {(completedReportModal.panjangRealisasiRuteKms !== undefined ||
+                    completedReportModal.statusSegment) && (
+                    <div
+                      className={`p-2.5 rounded-xl border space-y-1.5 ${
+                        completedReportModal.statusSegment === 'SEGMENT BELUM SELESAI'
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800'
+                          : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                          Panjang Rute Peta (Jalan)
+                        </span>
+                        <span className="font-mono text-sm font-extrabold text-slate-900 dark:text-white tabular-nums">
+                          {completedReportModal.panjangRealisasiRuteKms !== undefined
+                            ? `${formatKmsDistance(completedReportModal.panjangRealisasiRuteKms)} KMS`
+                            : '-'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                        <span className="text-slate-600 dark:text-slate-300">
+                          Target Segment: {completedReportModal.panjangKms ? `${completedReportModal.panjangKms} KMS` : '-'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide ${
+                            completedReportModal.statusSegment === 'SEGMENT BELUM SELESAI'
+                              ? 'bg-amber-200 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100'
+                              : 'bg-emerald-200 dark:bg-emerald-900/70 text-emerald-950 dark:text-emerald-100'
+                          }`}
+                        >
+                          {completedReportModal.statusSegment === 'SEGMENT BELUM SELESAI'
+                            ? 'Segment Belum Selesai'
+                            : 'Segment Selesai'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="pt-1 border-t border-slate-200 dark:border-slate-700 font-mono text-[11px] text-slate-500">
                     Koordinat: {completedReportModal.koordinatAwal} s/d{' '}

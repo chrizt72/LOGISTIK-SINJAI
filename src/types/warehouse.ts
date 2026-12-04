@@ -118,6 +118,8 @@ export interface YantekWorkItemInput {
   volume: number; // Volume Pekerjaan (angka)
 }
 
+export type SegmentCompletionStatus = 'SEGMENT BELUM SELESAI' | 'SEGMENT SELESAI';
+
 export interface YantekRealisasiReport {
   id: string;
   reportRowNumber: number;
@@ -135,6 +137,8 @@ export interface YantekRealisasiReport {
   realisasiP0: number;
   temuanButuhPadam?: number;
   realisasiPemeliharaanKms?: number;
+  panjangRealisasiRuteKms?: number;
+  statusSegment?: SegmentCompletionStatus;
   petugasPelapor?: string;
 }
 
@@ -160,6 +164,8 @@ export interface HvbRealisasiReport {
   koordinatAwal: string;
   koordinatAkhir: string;
   realisasiPemeliharaanKms?: number;
+  panjangRealisasiRuteKms?: number;
+  statusSegment?: SegmentCompletionStatus;
   petugasPelapor?: string;
 }
 

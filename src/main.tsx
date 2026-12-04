@@ -2,10 +2,23 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-const APP_BUILD_VERSION = '2026.11.30-v6';
+const APP_BUILD_VERSION = '2026.12.03-v7';
 const APP_BUILD_STORAGE_KEY = 'simlog_sinjai_build_version';
 
 if (typeof window !== 'undefined') {
+  // Google Maps Platform Tier 1 Quota & Auth Failure Detection
+  (window as any).gm_authFailure = () => {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  };
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    origConsoleError.apply(console, args);
+    const msg = args.map((a) => String(a)).join(' ');
+    if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
+      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+    }
+  };
+
   try {
     const previousVersion = localStorage.getItem(APP_BUILD_STORAGE_KEY);
     if (previousVersion !== APP_BUILD_VERSION) {

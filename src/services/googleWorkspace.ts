@@ -25,6 +25,7 @@ import {
   formatPemeliharaanKms,
   getRealisasiPemeliharaanDetails,
 } from '../utils/pemeliharaanCalculation';
+import { formatKmsDistance } from '../utils/routeDistance';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -2831,6 +2832,7 @@ export const YANTEK_SHEET_HEADERS = [
   'JUMLAH REALISASI P0',
   'TEMUAN BUTUH PADAM',
   'REALISASI PEMELIHARAAN (KMS)',
+  'REALISASI PANJANG RUTE (KMS)',
   'STATUS LAPORAN',
 ];
 
@@ -2849,6 +2851,7 @@ export const HVB_SHEET_HEADERS = [
   'REALISASI PEMELIHARAAN (KMS)',
   'KETERANGAN EVIDEN',
   'LINK FOLDER EVIDEN',
+  'REALISASI PANJANG RUTE (KMS)',
   'STATUS LAPORAN',
 ];
 
@@ -2881,6 +2884,12 @@ export function yantekReportToSheetRows(report: YantekRealisasiReport): string[]
     getRealisasiPemeliharaanDetails(report.pekerjaanList || []).realisasiPemeliharaanKms;
   const formattedPemeliharaanKms = formatPemeliharaanKms(realisasiPemeliharaanKms);
 
+  const formattedRuteKms =
+    report.panjangRealisasiRuteKms !== undefined
+      ? formatKmsDistance(report.panjangRealisasiRuteKms)
+      : '-';
+  const statusLaporanText = report.statusSegment || 'SELESAI';
+
   return items.map((item) => [
     formatSheetTextDateCell(report.timestampLaporan, true),
     formatSheetTextDateCell(report.tanggalLaporan, false),
@@ -2898,7 +2907,8 @@ export function yantekReportToSheetRows(report: YantekRealisasiReport): string[]
     String(report.realisasiP0),
     String(report.temuanButuhPadam ?? 0),
     formattedPemeliharaanKms,
-    'SELESAI',
+    formattedRuteKms,
+    statusLaporanText,
   ]);
 }
 
@@ -2920,6 +2930,11 @@ export function hvbReportToSheetRows(report: HvbRealisasiReport): string[][] {
     report.realisasiPemeliharaanKms ??
     getRealisasiPemeliharaanDetails(report.pekerjaanList || []).realisasiPemeliharaanKms;
   const formattedPemeliharaanKms = formatPemeliharaanKms(realisasiPemeliharaanKms);
+  const formattedRuteKms =
+    report.panjangRealisasiRuteKms !== undefined
+      ? formatKmsDistance(report.panjangRealisasiRuteKms)
+      : '-';
+  const statusLaporanText = report.statusSegment || 'SELESAI';
 
   return items.map((item) => [
     formatSheetTextDateCell(report.timestampLaporan, true),
@@ -2936,7 +2951,8 @@ export function hvbReportToSheetRows(report: HvbRealisasiReport): string[][] {
     formattedPemeliharaanKms,
     '',
     '',
-    'SELESAI',
+    formattedRuteKms,
+    statusLaporanText,
   ]);
 }
 
@@ -3612,6 +3628,9 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           const headerPemeliharaanIdx = headerRow.findIndex((h) =>
             h.includes('REALISASI PEMELIHARAAN')
           );
+          const headerRuteKmsIdx = headerRow.findIndex((h) =>
+            h.includes('PANJANG RUTE')
+          );
           const headerStatusIdx = headerRow.findIndex((h) => h.includes('STATUS'));
 
           for (let i = 0; i < rawVals.length; i++) {
@@ -3650,6 +3669,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                     String(row[13] ?? ''),
                     headerTemuanIdx >= 0 ? String(row[headerTemuanIdx] ?? '0') : '',
                     String(row[headerPemeliharaanIdx] ?? ''),
+                    headerRuteKmsIdx >= 0 ? String(row[headerRuteKmsIdx] ?? '') : '',
                     String(
                       (headerStatusIdx >= 0
                         ? row[headerStatusIdx]
@@ -3674,6 +3694,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                     String(row[14] ?? ''),
                     '',
                     '',
+                    '',
                     String(row[16] || 'SELESAI'),
                   ]
                 : [
@@ -3691,6 +3712,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                     String(row[11] ?? ''),
                     String(row[12] ?? ''),
                     String(row[13] ?? ''),
+                    '',
                     '',
                     '',
                     String(row[14] || 'SELESAI'),
@@ -3711,11 +3733,19 @@ export async function ensureAndFormatTeknikSinjaiSheets(
         const appYantekTemuanByContent = new Map<string, string>();
         const appYantekPemeliharaanByTs = new Map<string, string>();
         const appYantekPemeliharaanByContent = new Map<string, string>();
+        const appYantekRuteByTs = new Map<string, string>();
+        const appYantekRuteByContent = new Map<string, string>();
+        const appYantekStatusByTs = new Map<string, string>();
+        const appYantekStatusByContent = new Map<string, string>();
         for (const appRow of appYantekRows) {
           appYantekTemuanByTs.set(makeYantekTsKey(appRow), appRow[14]);
           appYantekTemuanByContent.set(makeYantekContentKey(appRow), appRow[14]);
           appYantekPemeliharaanByTs.set(makeYantekTsKey(appRow), appRow[15]);
           appYantekPemeliharaanByContent.set(makeYantekContentKey(appRow), appRow[15]);
+          appYantekRuteByTs.set(makeYantekTsKey(appRow), appRow[16]);
+          appYantekRuteByContent.set(makeYantekContentKey(appRow), appRow[16]);
+          appYantekStatusByTs.set(makeYantekTsKey(appRow), appRow[17]);
+          appYantekStatusByContent.set(makeYantekContentKey(appRow), appRow[17]);
         }
 
         const existingYantekGroupItems = new Map<
@@ -3754,6 +3784,17 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               );
               r[15] = formatPemeliharaanKms(summary.realisasiPemeliharaanKms);
             }
+          }
+          if (r[16] === '') {
+            r[16] =
+              appYantekRuteByTs.get(tsKey) ??
+              appYantekRuteByContent.get(contentKey) ??
+              '-';
+          }
+          const matchedStatus =
+            appYantekStatusByTs.get(tsKey) ?? appYantekStatusByContent.get(contentKey);
+          if (matchedStatus && matchedStatus !== 'SELESAI') {
+            r[17] = matchedStatus;
           }
         }
 
@@ -3916,6 +3957,9 @@ export async function ensureAndFormatTeknikSinjaiSheets(
             const headerLinkEvidenIdx = headerRow.findIndex((h) =>
               h.includes('LINK FOLDER EVIDEN')
             );
+            const headerRuteKmsIdx = headerRow.findIndex((h) =>
+              h.includes('PANJANG RUTE')
+            );
             const headerStatusIdx = headerRow.findIndex((h) => h.includes('STATUS'));
 
             for (let i = 0; i < rawVals.length; i++) {
@@ -3943,6 +3987,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                 headerKeteranganEvidenIdx >= 0
                   ? String(row[headerKeteranganEvidenIdx] || '').trim()
                   : '';
+              const rowRuteVal =
+                headerRuteKmsIdx >= 0 ? String(row[headerRuteKmsIdx] || '').trim() : '';
               const rawStatusVal = String(
                 (headerStatusIdx >= 0
                   ? row[headerStatusIdx]
@@ -3988,6 +4034,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                       String(row[headerPemeliharaanIdx] ?? ''),
                       rowKetVal,
                       rowLinkVal,
+                      rowRuteVal,
                       rawStatusVal || 'SELESAI',
                     ]
                   : row.length >= 13
@@ -4003,6 +4050,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                       String(row[8] ?? ''),
                       String(row[10] ?? ''),
                       String(row[11] ?? ''),
+                      '',
                       '',
                       '',
                       '',
@@ -4023,6 +4071,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                       '',
                       '',
                       '',
+                      '',
                       String(row[11] || 'SELESAI'),
                     ];
 
@@ -4039,9 +4088,17 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           const appHvbRows = orderedHvbReports.flatMap((r) => hvbReportToSheetRows(r));
           const appHvbPemeliharaanByTs = new Map<string, string>();
           const appHvbPemeliharaanByContent = new Map<string, string>();
+          const appHvbRuteByTs = new Map<string, string>();
+          const appHvbRuteByContent = new Map<string, string>();
+          const appHvbStatusByTs = new Map<string, string>();
+          const appHvbStatusByContent = new Map<string, string>();
           for (const appRow of appHvbRows) {
             appHvbPemeliharaanByTs.set(makeHvbTsKey(appRow), appRow[11]);
             appHvbPemeliharaanByContent.set(makeHvbContentKey(appRow), appRow[11]);
+            appHvbRuteByTs.set(makeHvbTsKey(appRow), appRow[14]);
+            appHvbRuteByContent.set(makeHvbContentKey(appRow), appRow[14]);
+            appHvbStatusByTs.set(makeHvbTsKey(appRow), appRow[15]);
+            appHvbStatusByContent.set(makeHvbContentKey(appRow), appRow[15]);
           }
 
           const existingHvbGroupItems = new Map<
@@ -4059,9 +4116,9 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           }
 
           for (const r of existingSheetHvbRows) {
+            const tsKey = makeHvbTsKey(r);
+            const contentKey = makeHvbContentKey(r);
             if (r[11] === '') {
-              const tsKey = makeHvbTsKey(r);
-              const contentKey = makeHvbContentKey(r);
               const matchedAppVal =
                 appHvbPemeliharaanByTs.get(tsKey) ?? appHvbPemeliharaanByContent.get(contentKey);
               if (matchedAppVal !== undefined) {
@@ -4073,6 +4130,15 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                 );
                 r[11] = formatPemeliharaanKms(summary.realisasiPemeliharaanKms);
               }
+            }
+            if (r[14] === '') {
+              r[14] =
+                appHvbRuteByTs.get(tsKey) ?? appHvbRuteByContent.get(contentKey) ?? '-';
+            }
+            const matchedStatus =
+              appHvbStatusByTs.get(tsKey) ?? appHvbStatusByContent.get(contentKey);
+            if (matchedStatus && matchedStatus !== 'SELESAI') {
+              r[15] = matchedStatus;
             }
           }
 
@@ -4148,6 +4214,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               '0',
               notes.join(' | '),
               '',
+              '-',
               'EVIDEN DIUPLOAD',
             ]);
           }
@@ -5050,7 +5117,7 @@ export async function createNewTeknikSinjaiGoogleSheet(
             title: 'YANTEK',
             gridProperties: {
               rowCount: 1500,
-              columnCount: 17,
+              columnCount: Math.max(YANTEK_SHEET_HEADERS.length, 18),
               frozenRowCount: 1,
             },
           },
@@ -5061,7 +5128,7 @@ export async function createNewTeknikSinjaiGoogleSheet(
             title: 'HVB',
             gridProperties: {
               rowCount: 1500,
-              columnCount: Math.max(HVB_SHEET_HEADERS.length, 15),
+              columnCount: Math.max(HVB_SHEET_HEADERS.length, 16),
               frozenRowCount: 1,
             },
           },

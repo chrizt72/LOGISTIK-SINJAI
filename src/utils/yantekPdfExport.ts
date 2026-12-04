@@ -4,6 +4,7 @@ import {
   formatPemeliharaanKms,
   getRealisasiPemeliharaanDetails,
 } from './pemeliharaanCalculation';
+import { formatKmsDistance } from './routeDistance';
 
 export function buildYantekPdfDocument(report: YantekRealisasiReport): jsPDF {
   const doc = new jsPDF({
@@ -156,7 +157,7 @@ export function buildYantekPdfDocument(report: YantekRealisasiReport): jsPDF {
 
   y += 15;
 
-  if (y + 50 > 275) {
+  if (y + 64 > 275) {
     doc.addPage();
     y = 20;
   }
@@ -174,31 +175,59 @@ export function buildYantekPdfDocument(report: YantekRealisasiReport): jsPDF {
   y += 4;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.rect(14, y, pageWidth - 28, 41, 'FD');
+  doc.rect(14, y, pageWidth - 28, 55, 'FD');
 
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text('Titik Koordinat Awal', 18, y + 7);
   doc.text('Titik Koordinat Akhir', 18, y + 14);
-  doc.text('Jumlah Realisasi WO / P0', 18, y + 21);
-  doc.text('Temuan Butuh Padam', 18, y + 28);
-  doc.text('Realisasi Pemeliharaan', 18, y + 35);
+  doc.text('Panjang Rute Peta (Jalan)', 18, y + 21);
+  doc.text('Status Segment', 18, y + 28);
+  doc.text('Jumlah Realisasi WO / P0', 18, y + 35);
+  doc.text('Temuan Butuh Padam', 18, y + 42);
+  doc.text('Realisasi Pemeliharaan', 18, y + 49);
 
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(`: ${report.koordinatAwal}`, 62, y + 7);
   doc.text(`: ${report.koordinatAkhir}`, 62, y + 14);
   doc.text(
-    `: Realisasi WO = ${report.realisasiWo}  |  Realisasi P0 = ${report.realisasiP0}`,
+    `: ${
+      report.panjangRealisasiRuteKms !== undefined
+        ? `${formatKmsDistance(report.panjangRealisasiRuteKms)} KMS`
+        : '-'
+    } (Target Segment: ${report.panjangKms ? `${report.panjangKms} KMS` : '-'})`,
     62,
     y + 21
   );
-  doc.text(`: ${report.temuanButuhPadam ?? 0}`, 62, y + 28);
+  if (report.statusSegment === 'SEGMENT BELUM SELESAI') {
+    doc.setTextColor(180, 83, 9);
+  } else {
+    doc.setTextColor(6, 95, 70);
+  }
+  doc.text(
+    `: ${
+      report.statusSegment === 'SEGMENT BELUM SELESAI'
+        ? 'SEGMENT BELUM SELESAI'
+        : report.statusSegment === 'SEGMENT SELESAI'
+        ? 'SEGMENT SELESAI'
+        : 'SELESAI'
+    }`,
+    62,
+    y + 28
+  );
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `: Realisasi WO = ${report.realisasiWo}  |  Realisasi P0 = ${report.realisasiP0}`,
+    62,
+    y + 35
+  );
+  doc.text(`: ${report.temuanButuhPadam ?? 0}`, 62, y + 42);
   doc.setTextColor(6, 95, 70);
-  doc.text(`: ${formatPemeliharaanKms(yantekPemeliharaanKms)} KMS`, 62, y + 35);
+  doc.text(`: ${formatPemeliharaanKms(yantekPemeliharaanKms)} KMS`, 62, y + 49);
 
-  y += 51;
+  y += 63;
 
   // Footer Signature
   doc.setFont('helvetica', 'normal');
@@ -261,6 +290,22 @@ export function buildYantekWhatsAppText(report: YantekRealisasiReport): string {
     `• *Realisasi Pemeliharaan:* ${formatPemeliharaanKms(realisasiPemeliharaanKms)} KMS`,
     `• *Titik Koordinat Awal:* ${report.koordinatAwal}`,
     `• *Titik Koordinat Akhir:* ${report.koordinatAkhir}`,
+    ...(report.panjangRealisasiRuteKms !== undefined
+      ? [
+          `• *Panjang Realisasi Rute (Peta Jalan):* ${formatKmsDistance(
+            report.panjangRealisasiRuteKms
+          )} KMS`,
+        ]
+      : []),
+    ...(report.statusSegment
+      ? [
+          `• *Status Segment:* ${
+            report.statusSegment === 'SEGMENT BELUM SELESAI'
+              ? 'Segment Belum Selesai'
+              : 'Segment Selesai'
+          }`,
+        ]
+      : []),
     `• *Jumlah Realisasi WO:* ${report.realisasiWo}`,
     `• *Jumlah Realisasi P0:* ${report.realisasiP0}`,
     `• *Temuan Butuh Padam:* ${report.temuanButuhPadam ?? 0}`,
@@ -463,7 +508,7 @@ export function buildHvbPdfDocument(report: HvbRealisasiReport): jsPDF {
 
   y += 15;
 
-  if (y + 50 > 275) {
+  if (y + 58 > 275) {
     doc.addPage();
     y = 20;
   }
@@ -481,23 +526,50 @@ export function buildHvbPdfDocument(report: HvbRealisasiReport): jsPDF {
   y += 4;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
-  doc.rect(14, y, pageWidth - 28, 27, 'FD');
+  doc.rect(14, y, pageWidth - 28, 41, 'FD');
 
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text('Titik Koordinat Awal', 18, y + 7);
   doc.text('Titik Koordinat Akhir', 18, y + 14);
-  doc.text('Realisasi Pemeliharaan', 18, y + 21);
+  doc.text('Panjang Rute Peta (Jalan)', 18, y + 21);
+  doc.text('Status Segment', 18, y + 28);
+  doc.text('Realisasi Pemeliharaan', 18, y + 35);
 
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(`: ${report.koordinatAwal}`, 62, y + 7);
   doc.text(`: ${report.koordinatAkhir}`, 62, y + 14);
+  doc.text(
+    `: ${
+      report.panjangRealisasiRuteKms !== undefined
+        ? `${formatKmsDistance(report.panjangRealisasiRuteKms)} KMS`
+        : '-'
+    } (Target Segment: ${report.panjangKms ? `${report.panjangKms} KMS` : '-'})`,
+    62,
+    y + 21
+  );
+  if (report.statusSegment === 'SEGMENT BELUM SELESAI') {
+    doc.setTextColor(180, 83, 9);
+  } else {
+    doc.setTextColor(6, 95, 70);
+  }
+  doc.text(
+    `: ${
+      report.statusSegment === 'SEGMENT BELUM SELESAI'
+        ? 'SEGMENT BELUM SELESAI'
+        : report.statusSegment === 'SEGMENT SELESAI'
+        ? 'SEGMENT SELESAI'
+        : 'SELESAI'
+    }`,
+    62,
+    y + 28
+  );
   doc.setTextColor(6, 95, 70);
-  doc.text(`: ${formatPemeliharaanKms(hvbPemeliharaanKms)} KMS`, 62, y + 21);
+  doc.text(`: ${formatPemeliharaanKms(hvbPemeliharaanKms)} KMS`, 62, y + 35);
 
-  y += 37;
+  y += 49;
 
   // Footer Signature
   doc.setFont('helvetica', 'normal');
@@ -559,6 +631,22 @@ export function buildHvbWhatsAppText(report: HvbRealisasiReport): string {
     `• *Realisasi Pemeliharaan:* ${formatPemeliharaanKms(realisasiPemeliharaanKms)} KMS`,
     `• *Titik Koordinat Awal:* ${report.koordinatAwal}`,
     `• *Titik Koordinat Akhir:* ${report.koordinatAkhir}`,
+    ...(report.panjangRealisasiRuteKms !== undefined
+      ? [
+          `• *Panjang Realisasi Rute (Peta Jalan):* ${formatKmsDistance(
+            report.panjangRealisasiRuteKms
+          )} KMS`,
+        ]
+      : []),
+    ...(report.statusSegment
+      ? [
+          `• *Status Segment:* ${
+            report.statusSegment === 'SEGMENT BELUM SELESAI'
+              ? 'Segment Belum Selesai'
+              : 'Segment Selesai'
+          }`,
+        ]
+      : []),
     `• *Status Spreadsheet:* Tersimpan ke Sheet HVB (gid=1954293988)`,
   ].join('\n');
 }

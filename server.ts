@@ -15,6 +15,7 @@ import type {
   YantekWorkItemInput,
   TrafoManagementRecord,
   UsulanUlpReport,
+  SegmentCompletionStatus,
 } from './src/types/warehouse.ts';
 import {
   parseTeknikSinjaiCsv,
@@ -24,6 +25,7 @@ import {
   formatPemeliharaanKms,
   getRealisasiPemeliharaanDetails,
 } from './src/utils/pemeliharaanCalculation.ts';
+import { formatKmsDistance } from './src/utils/routeDistance.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -346,7 +348,7 @@ function escapeCsvCell(val: string | number): string {
 
 function buildYantekCsvContent(reports: YantekRealisasiReport[]): string {
   const header =
-    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (UNIT),NAMA PETUGAS,PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,JUMLAH REALISASI WO,JUMLAH REALISASI P0,TEMUAN BUTUH PADAM,REALISASI PEMELIHARAAN (KMS),STATUS LAPORAN';
+    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (UNIT),NAMA PETUGAS,PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,JUMLAH REALISASI WO,JUMLAH REALISASI P0,TEMUAN BUTUH PADAM,REALISASI PEMELIHARAAN (KMS),REALISASI PANJANG RUTE (KMS),STATUS LAPORAN';
   const lines = [header];
   for (const r of reports) {
     const items =
@@ -356,6 +358,11 @@ function buildYantekCsvContent(reports: YantekRealisasiReport[]): string {
     const realisasiPemeliharaanKms =
       r.realisasiPemeliharaanKms ??
       getRealisasiPemeliharaanDetails(r.pekerjaanList || []).realisasiPemeliharaanKms;
+    const formattedRuteKms =
+      r.panjangRealisasiRuteKms !== undefined
+        ? formatKmsDistance(r.panjangRealisasiRuteKms)
+        : '-';
+    const statusLaporan = r.statusSegment || 'SELESAI';
 
     for (const item of items) {
       lines.push(
@@ -376,7 +383,8 @@ function buildYantekCsvContent(reports: YantekRealisasiReport[]): string {
           escapeCsvCell(r.realisasiP0),
           escapeCsvCell(r.temuanButuhPadam ?? 0),
           escapeCsvCell(formatPemeliharaanKms(realisasiPemeliharaanKms)),
-          'SELESAI',
+          escapeCsvCell(formattedRuteKms),
+          escapeCsvCell(statusLaporan),
         ].join(',')
       );
     }
@@ -398,7 +406,7 @@ function buildHvbCsvContent(
   evidenList: HvbEvidenRecord[] = []
 ): string {
   const header =
-    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (HVB),PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,REALISASI PEMELIHARAAN (KMS),KETERANGAN EVIDEN,LINK FOLDER EVIDEN,STATUS LAPORAN';
+    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (HVB),PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,REALISASI PEMELIHARAAN (KMS),KETERANGAN EVIDEN,LINK FOLDER EVIDEN,REALISASI PANJANG RUTE (KMS),STATUS LAPORAN';
 
   const folderUrlByDate = new Map<string, string>();
   const keteranganByDateAndDetail = new Map<string, string[]>();
@@ -430,6 +438,11 @@ function buildHvbCsvContent(
     const realisasiPemeliharaanKms =
       r.realisasiPemeliharaanKms ??
       getRealisasiPemeliharaanDetails(r.pekerjaanList || []).realisasiPemeliharaanKms;
+    const formattedRuteKms =
+      r.panjangRealisasiRuteKms !== undefined
+        ? formatKmsDistance(r.panjangRealisasiRuteKms)
+        : '-';
+    const statusLaporan = r.statusSegment || 'SELESAI';
     const dKey = normalizeCsvDateKey(r.tanggalLaporan);
 
     for (const item of items) {
@@ -454,7 +467,8 @@ function buildHvbCsvContent(
         formatPemeliharaanKms(realisasiPemeliharaanKms),
         notes.join(' | '),
         '',
-        'SELESAI',
+        formattedRuteKms,
+        statusLaporan,
       ]);
     }
   }
@@ -482,6 +496,7 @@ function buildHvbCsvContent(
       '0',
       notes.join(' | '),
       '',
+      '-',
       'EVIDEN DIUPLOAD',
     ]);
   }
@@ -818,6 +833,8 @@ async function startServer() {
       realisasiWo = 0,
       realisasiP0 = 0,
       temuanButuhPadam = 0,
+      panjangRealisasiRuteKms,
+      statusSegment,
     } = req.body || {};
 
     if (!unitPelaksana || !segment) {
@@ -898,6 +915,18 @@ async function startServer() {
     }
 
     const pemeliharaanSummary = getRealisasiPemeliharaanDetails(sanitizedPekerjaan);
+    const parsedRuteKms = Number(panjangRealisasiRuteKms);
+    const safeRuteKms =
+      panjangRealisasiRuteKms !== undefined &&
+      panjangRealisasiRuteKms !== null &&
+      Number.isFinite(parsedRuteKms) &&
+      parsedRuteKms >= 0
+        ? Number(parsedRuteKms.toFixed(3))
+        : undefined;
+    const safeStatusSegment: SegmentCompletionStatus | undefined =
+      statusSegment === 'SEGMENT BELUM SELESAI' || statusSegment === 'SEGMENT SELESAI'
+        ? statusSegment
+        : undefined;
     const newReport: YantekRealisasiReport = {
       id: `YNTK-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       reportRowNumber: warehouseState.yantekReports.length + 2,
@@ -916,6 +945,8 @@ async function startServer() {
       realisasiP0: Number(realisasiP0) || 0,
       temuanButuhPadam: Number(temuanButuhPadam) || 0,
       realisasiPemeliharaanKms: pemeliharaanSummary.realisasiPemeliharaanKms,
+      ...(safeRuteKms !== undefined ? { panjangRealisasiRuteKms: safeRuteKms } : {}),
+      ...(safeStatusSegment ? { statusSegment: safeStatusSegment } : {}),
     };
 
     warehouseState.yantekReports.unshift(newReport);
@@ -972,6 +1003,8 @@ async function startServer() {
       pekerjaanList = [],
       koordinatAwal = '',
       koordinatAkhir = '',
+      panjangRealisasiRuteKms,
+      statusSegment,
     } = req.body || {};
 
     if (!unitPelaksana || !segment) {
@@ -1044,6 +1077,18 @@ async function startServer() {
     }
 
     const pemeliharaanSummary = getRealisasiPemeliharaanDetails(sanitizedPekerjaan);
+    const parsedRuteKms = Number(panjangRealisasiRuteKms);
+    const safeRuteKms =
+      panjangRealisasiRuteKms !== undefined &&
+      panjangRealisasiRuteKms !== null &&
+      Number.isFinite(parsedRuteKms) &&
+      parsedRuteKms >= 0
+        ? Number(parsedRuteKms.toFixed(3))
+        : undefined;
+    const safeStatusSegment: SegmentCompletionStatus | undefined =
+      statusSegment === 'SEGMENT BELUM SELESAI' || statusSegment === 'SEGMENT SELESAI'
+        ? statusSegment
+        : undefined;
     const newReport: HvbRealisasiReport = {
       id: `HVB-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       reportRowNumber: warehouseState.hvbReports.length + 2,
@@ -1058,6 +1103,8 @@ async function startServer() {
       koordinatAwal: cleanAwal,
       koordinatAkhir: cleanAkhir,
       realisasiPemeliharaanKms: pemeliharaanSummary.realisasiPemeliharaanKms,
+      ...(safeRuteKms !== undefined ? { panjangRealisasiRuteKms: safeRuteKms } : {}),
+      ...(safeStatusSegment ? { statusSegment: safeStatusSegment } : {}),
     };
 
     warehouseState.hvbReports.unshift(newReport);
