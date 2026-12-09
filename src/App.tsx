@@ -4849,9 +4849,13 @@ export default function App() {
         {selectedModule === 'usulan' && (
           <UsulanUlpView
             reports={usulanUlpReports}
+            segments={yantekSegments}
             accessToken={accessToken}
             needsAuth={needsAuth}
             onReportCreated={(_newReport, allReports) => {
+              setUsulanUlpReports(allReports);
+            }}
+            onReportsSynced={(allReports) => {
               setUsulanUlpReports(allReports);
             }}
             onDeleteReport={async (reportId) => {

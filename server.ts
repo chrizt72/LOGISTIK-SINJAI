@@ -522,7 +522,7 @@ function buildHvbCsvContent(
 
 function buildUsulanCsvContent(reports: UsulanUlpReport[]): string {
   const header =
-    'WAKTU INPUT,TANGGAL USULAN,KATEGORI USULAN,JUDUL USULAN,LINK FOTO USULAN,KOORDINAT USULAN,NAMA PENGINPUT,STATUS USULAN';
+    'WAKTU INPUT,TANGGAL USULAN,KATEGORI USULAN,JUDUL USULAN,PENYULANG,KEYPOINT,SEGMENT,LINK FOTO USULAN,KOORDINAT USULAN,NAMA PENGINPUT,STATUS USULAN';
   const lines = [header];
   for (const r of [...reports].reverse()) {
     const fotoUrls = Array.isArray(r.fotoLinks)
@@ -537,6 +537,9 @@ function buildUsulanCsvContent(reports: UsulanUlpReport[]): string {
       String(r.tanggalUsulan || ''),
       String(r.kategoriUsulan || 'USULAN PERLUASAN'),
       String(r.judulUsulan || ''),
+      String(r.penyulang || '-'),
+      String(r.keypoint || '-'),
+      String(r.segment || '-'),
       linkFoto,
       String(r.koordinatUsulan || ''),
       String(r.namaPenginput || ''),
@@ -1275,6 +1278,9 @@ async function startServer() {
     const kategoriUsulan: 'USULAN PERLUASAN' | 'USULAN PERBAIKAN' =
       rawKategori === 'USULAN PERBAIKAN' ? 'USULAN PERBAIKAN' : 'USULAN PERLUASAN';
     const judulUsulan = String(payload.judulUsulan || '').trim();
+    const penyulang = String(payload.penyulang || '-').trim() || '-';
+    const keypoint = String(payload.keypoint || '-').trim() || '-';
+    const segment = String(payload.segment || '-').trim() || '-';
     const koordinatUsulan = String(payload.koordinatUsulan || '').trim();
     const namaPenginput = String(payload.namaPenginput || '').trim();
 
@@ -1318,6 +1324,9 @@ async function startServer() {
       ),
       kategoriUsulan,
       judulUsulan,
+      penyulang,
+      keypoint,
+      segment,
       koordinatUsulan,
       namaPenginput,
       driveFolderId: payload.driveFolderId ? String(payload.driveFolderId) : undefined,

@@ -2664,6 +2664,9 @@ export const USULAN_SHEET_HEADERS = [
   'TANGGAL USULAN',
   'KATEGORI USULAN',
   'JUDUL USULAN',
+  'PENYULANG',
+  'KEYPOINT',
+  'SEGMENT',
   'LINK FOTO USULAN',
   'KOORDINAT USULAN',
   'NAMA PENGINPUT',
@@ -2791,6 +2794,9 @@ export function usulanReportToSheetRow(report: UsulanUlpReport): string[] {
     formatSheetTextDateCell(report.tanggalUsulan, false),
     report.kategoriUsulan || 'USULAN PERLUASAN',
     report.judulUsulan || '-',
+    report.penyulang || '-',
+    report.keypoint || '-',
+    report.segment || '-',
     photoCellValue,
     report.koordinatUsulan || '-',
     report.namaPenginput || '-',
@@ -4629,13 +4635,18 @@ export async function ensureAndFormatTeknikSinjaiSheets(
         const existingSheetUsulanRows: string[][] = [];
         const seenUsulanRowKeys = new Set<string>();
         const makeUsulanTsKey = (r: string[]) =>
-          [r[0], r[2], r[3], r[6]].map(normalizeSheetKeyCell).join('|');
+          [r[0], r[2], r[3], r[9]].map(normalizeSheetKeyCell).join('|');
         const makeUsulanContentKey = (r: string[]) =>
-          [r[1], r[2], r[3], r[5], r[6]].map(normalizeSheetKeyCell).join('|');
+          [r[1], r[2], r[3], r[8], r[9]].map(normalizeSheetKeyCell).join('|');
 
         if (usulanReadRes.ok) {
           const usulanData = await usulanReadRes.json().catch(() => ({}));
           const rawVals: string[][] = Array.isArray(usulanData.values) ? usulanData.values : [];
+
+          const firstRow = rawVals[0] || [];
+          const hasSegmentSchema =
+            String(firstRow[4] || '').trim().toUpperCase() === 'PENYULANG' ||
+            String(firstRow[6] || '').trim().toUpperCase() === 'SEGMENT';
 
           for (let i = 0; i < rawVals.length; i++) {
             const row = rawVals[i] || [];
@@ -4654,16 +4665,33 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               continue;
             }
 
-            const normalizedRow: string[] = [
-              formatSheetTextDateCell(row[0], true),
-              formatSheetTextDateCell(row[1], false),
-              String(row[2] ?? ''),
-              String(row[3] ?? ''),
-              String(row[4] ?? ''),
-              String(row[5] ?? ''),
-              String(row[6] ?? ''),
-              String(row[7] || 'TERKIRIM'),
-            ];
+            const normalizedRow: string[] = hasSegmentSchema
+              ? [
+                  formatSheetTextDateCell(row[0], true),
+                  formatSheetTextDateCell(row[1], false),
+                  String(row[2] ?? ''),
+                  String(row[3] ?? ''),
+                  String(row[4] || '-'),
+                  String(row[5] || '-'),
+                  String(row[6] || '-'),
+                  String(row[7] ?? ''),
+                  String(row[8] ?? ''),
+                  String(row[9] ?? ''),
+                  String(row[10] || 'TERKIRIM'),
+                ]
+              : [
+                  formatSheetTextDateCell(row[0], true),
+                  formatSheetTextDateCell(row[1], false),
+                  String(row[2] ?? ''),
+                  String(row[3] ?? ''),
+                  '-',
+                  '-',
+                  '-',
+                  String(row[4] ?? ''),
+                  String(row[5] ?? ''),
+                  String(row[6] ?? ''),
+                  String(row[7] || 'TERKIRIM'),
+                ];
 
             const tsKey = makeUsulanTsKey(normalizedRow);
             const contentKey = makeUsulanContentKey(normalizedRow);
@@ -4702,7 +4730,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           tabMeta,
           USULAN_SHEET_HEADERS.length,
           mergedUsulanRows.length,
-          [165, 130, 175, 290, 320, 190, 180, 125]
+          [165, 130, 175, 290, 160, 140, 220, 320, 190, 180, 125]
         );
       }
     }
@@ -5167,6 +5195,256 @@ export async function syncUsulanReportsToAllTeknikSheets(
 
   inFlightUsulanSyncPromise = runSync;
   return runSync;
+}
+
+function buildUsulanDedupKeys(report: Pick<
+  UsulanUlpReport,
+  'timestampInput' | 'tanggalUsulan' | 'kategoriUsulan' | 'judulUsulan' | 'koordinatUsulan' | 'namaPenginput'
+>): { tsKey: string; contentKey: string } {
+  const tsKey = [
+    report.timestampInput,
+    report.kategoriUsulan,
+    report.judulUsulan,
+    report.namaPenginput,
+  ]
+    .map(normalizeSheetKeyCell)
+    .join('|');
+  const contentKey = [
+    report.tanggalUsulan,
+    report.kategoriUsulan,
+    report.judulUsulan,
+    report.koordinatUsulan,
+    report.namaPenginput,
+  ]
+    .map(normalizeSheetKeyCell)
+    .join('|');
+  return { tsKey, contentKey };
+}
+
+export function mergeUsulanUlpReports(
+  primaryReports: UsulanUlpReport[],
+  incomingReports: UsulanUlpReport[]
+): UsulanUlpReport[] {
+  const seenKeys = new Set<string>();
+  const seenIds = new Set<string>();
+  const merged: UsulanUlpReport[] = [];
+
+  for (const item of [...primaryReports, ...incomingReports]) {
+    if (!item) continue;
+    const id = String(item.id || '').trim();
+    const { tsKey, contentKey } = buildUsulanDedupKeys(item);
+    if ((id && seenIds.has(id)) || seenKeys.has(tsKey) || seenKeys.has(contentKey)) {
+      continue;
+    }
+    if (id) seenIds.add(id);
+    seenKeys.add(tsKey);
+    seenKeys.add(contentKey);
+    merged.push(item);
+  }
+
+  return merged.sort((a, b) => {
+    const ta = String(a.timestampInput || a.tanggalUsulan || '');
+    const tb = String(b.timestampInput || b.tanggalUsulan || '');
+    return tb.localeCompare(ta);
+  });
+}
+
+function parseUsulanPhotoLinksFromCell(rawCell: string): {
+  fotoLinks: UsulanUlpReport['fotoLinks'];
+  driveFolderUrl?: string;
+} {
+  const text = String(rawCell || '').trim();
+  if (!text || text === '-') {
+    return { fotoLinks: [] };
+  }
+  const urls = Array.from(text.matchAll(/https?:\/\/[^\s,;]+/gi)).map((m) => m[0].trim());
+  const uniqueUrls = Array.from(new Set(urls));
+  const driveFolderUrl = uniqueUrls.find((u) => u.includes('/drive/folders/'));
+  const fileUrls = uniqueUrls.filter((u) => !u.includes('/drive/folders/'));
+
+  const fotoLinks: UsulanUlpReport['fotoLinks'] = fileUrls.map((url, idx) => {
+    const idMatch = url.match(/\/d\/([a-zA-Z0-9_-]+)/) || url.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    return {
+      fileId: idMatch ? idMatch[1] : `sheet-photo-${idx + 1}`,
+      fileName: `Foto Usulan ${idx + 1}`,
+      webViewLink: url,
+    };
+  });
+
+  return { fotoLinks, driveFolderUrl };
+}
+
+function buildDeterministicUsulanSheetId(seed: string, rowIdx: number): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return `USL-SHEET-${hash.toString(36)}-${rowIdx}`;
+}
+
+export async function fetchUsulanReportsFromTeknikSheet(
+  accessToken: string,
+  preferredSpreadsheetId?: string
+): Promise<{
+  reports: UsulanUlpReport[];
+  spreadsheetId?: string;
+  sheetUrl?: string;
+}> {
+  let files: DriveSpreadsheetFile[] = [];
+  try {
+    files = await listDriveSpreadsheets(accessToken);
+  } catch {
+    // Fallback to known spreadsheet IDs
+  }
+
+  const matchingDriveFiles = findAllTeknikSinjaiSpreadsheets(files);
+  const exactMatches = matchingDriveFiles.filter(
+    (f) => normalizeSpreadsheetName(f.name) === 'TEKNIK SINJAI'
+  );
+
+  const candidateIds: string[] = [];
+  if (preferredSpreadsheetId && !candidateIds.includes(preferredSpreadsheetId)) {
+    candidateIds.push(preferredSpreadsheetId);
+  }
+  for (const f of exactMatches) {
+    if (!candidateIds.includes(f.id)) candidateIds.push(f.id);
+  }
+  for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+    if (!candidateIds.includes(knownId)) candidateIds.push(knownId);
+  }
+  for (const f of matchingDriveFiles) {
+    if (!candidateIds.includes(f.id)) candidateIds.push(f.id);
+  }
+
+  let selectedSpreadsheetId: string | undefined;
+  let selectedTabTitle: string | undefined;
+  let selectedGid = USULAN_SHEET_GID;
+
+  for (const id of candidateIds.slice(0, 6)) {
+    try {
+      const meta = await getSpreadsheetMetadata(accessToken, id);
+      if (isLogistikSpreadsheetTitle(meta.title)) continue;
+      const byGid = meta.sheets.find((s) => s.sheetId === USULAN_SHEET_GID);
+      const byTitle = meta.sheets.find(
+        (s) => s.title.toUpperCase().trim() === 'USULAN' || s.title.toUpperCase().includes('USULAN')
+      );
+      const tab = byGid || byTitle;
+      if (tab) {
+        selectedSpreadsheetId = id;
+        selectedTabTitle = tab.title;
+        selectedGid = tab.sheetId;
+        if (byGid) break;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  if (!selectedSpreadsheetId || !selectedTabTitle) {
+    return { reports: [] };
+  }
+
+  const readRange = encodeURIComponent(quoteSheetTab(selectedTabTitle));
+  const res = await sheetsFetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      selectedSpreadsheetId
+    )}/values/${readRange}`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (!res.ok) {
+    return {
+      reports: [],
+      spreadsheetId: selectedSpreadsheetId,
+      sheetUrl: `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`,
+    };
+  }
+
+  const payload = await res.json().catch(() => ({}));
+  const rawVals: string[][] = Array.isArray(payload.values) ? payload.values : [];
+  if (rawVals.length === 0) {
+    return {
+      reports: [],
+      spreadsheetId: selectedSpreadsheetId,
+      sheetUrl: `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`,
+    };
+  }
+
+  const firstRow = rawVals[0] || [];
+  const hasSegmentSchema =
+    String(firstRow[4] || '').trim().toUpperCase() === 'PENYULANG' ||
+    String(firstRow[6] || '').trim().toUpperCase() === 'SEGMENT';
+
+  const parsedReports: UsulanUlpReport[] = [];
+
+  for (let i = 0; i < rawVals.length; i++) {
+    const row = rawVals[i] || [];
+    const colA = String(row[0] || '').trim().toUpperCase();
+    const colB = String(row[1] || '').trim().toUpperCase();
+    const colC = String(row[2] || '').trim();
+    const colD = String(row[3] || '').trim();
+
+    if (
+      colA === 'WAKTU INPUT' ||
+      colA === 'WAKTU LAPORAN' ||
+      colA === 'TIMESTAMP' ||
+      colB === 'TANGGAL USULAN' ||
+      colB === 'TANGGAL' ||
+      (!colC && !colD)
+    ) {
+      continue;
+    }
+
+    const timestampInput = formatSheetTextDateCell(row[0], true).replace(/^'+/, '').trim();
+    const tanggalUsulan = formatSheetTextDateCell(row[1], false).replace(/^'+/, '').trim();
+    const kategoriRaw = String(row[2] || '').trim().toUpperCase();
+    const kategoriUsulan: UsulanUlpReport['kategoriUsulan'] = kategoriRaw.includes('PERBAIKAN')
+      ? 'USULAN PERBAIKAN'
+      : 'USULAN PERLUASAN';
+    const judulUsulan = String(row[3] || '').trim();
+    if (!judulUsulan) continue;
+
+    const penyulang = hasSegmentSchema ? String(row[4] || '').trim() : '';
+    const keypoint = hasSegmentSchema ? String(row[5] || '').trim() : '';
+    const segment = hasSegmentSchema ? String(row[6] || '').trim() : '';
+    const photoCell = hasSegmentSchema ? String(row[7] || '') : String(row[4] || '');
+    const koordinatUsulan = hasSegmentSchema
+      ? String(row[8] || '').trim()
+      : String(row[5] || '').trim();
+    const namaPenginput = hasSegmentSchema
+      ? String(row[9] || '').trim()
+      : String(row[6] || '').trim();
+    const statusUsulan = hasSegmentSchema
+      ? String(row[10] || '').trim() || 'TERKIRIM'
+      : String(row[7] || '').trim() || 'TERKIRIM';
+
+    const { fotoLinks, driveFolderUrl } = parseUsulanPhotoLinksFromCell(photoCell);
+
+    const seed = `${timestampInput}|${tanggalUsulan}|${kategoriUsulan}|${judulUsulan}|${koordinatUsulan}|${namaPenginput}`;
+    parsedReports.push({
+      id: buildDeterministicUsulanSheetId(seed, i + 1),
+      timestampInput: timestampInput || tanggalUsulan,
+      tanggalUsulan: tanggalUsulan || timestampInput.slice(0, 10),
+      kategoriUsulan,
+      judulUsulan,
+      penyulang: penyulang && penyulang !== '-' ? penyulang : undefined,
+      keypoint: keypoint && keypoint !== '-' ? keypoint : undefined,
+      segment: segment && segment !== '-' ? segment : undefined,
+      koordinatUsulan: koordinatUsulan === '-' ? '' : koordinatUsulan,
+      namaPenginput: namaPenginput === '-' ? '' : namaPenginput,
+      driveFolderUrl,
+      fotoLinks,
+      statusUsulan,
+    });
+  }
+
+  return {
+    reports: mergeUsulanUlpReports([], parsedReports),
+    spreadsheetId: selectedSpreadsheetId,
+    sheetUrl: `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`,
+  };
 }
 
 export async function readTeknikDatabaseFromGoogleSheet(

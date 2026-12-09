@@ -263,6 +263,9 @@ export interface UsulanUlpReport {
   tanggalUsulan: string; // YYYY-MM-DD
   kategoriUsulan: UsulanUlpKategori;
   judulUsulan: string;
+  penyulang?: string;
+  keypoint?: string;
+  segment?: string;
   koordinatUsulan: string;
   namaPenginput: string;
   driveFolderId?: string;

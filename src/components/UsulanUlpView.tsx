@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Camera,
   Image as ImageIcon,
@@ -13,28 +13,40 @@ import {
   ExternalLink,
   X,
   Loader2,
+  Search,
+  Check,
+  Compass,
+  PlusCircle,
 } from 'lucide-react';
 import {
   UsulanUlpKategori,
   USULAN_ULP_KATEGORI_OPTIONS,
   UsulanUlpReport,
   UsulanUlpUploadedFile,
+  YantekDatabaseSegment,
 } from '../types/warehouse';
+import { DEFAULT_TEKNIK_SINJAI_DATA } from '../data/teknikSinjaiDatabase';
 import {
   getAccessToken,
   googleSignIn,
   ensureUsulanUlpDateFolder,
   uploadUsulanUlpPhotoToDrive,
   syncUsulanReportsToAllTeknikSheets,
+  fetchUsulanReportsFromTeknikSheet,
+  mergeUsulanUlpReports,
   saveStoredUsulanUlpReports,
   USULAN_SHEET_GID,
 } from '../services/googleWorkspace';
+import { buildGoogleMapsOpenUrl } from '../utils/routeDistance';
+import { UsulanMapsSection, UsulanCoordinatePickerMap } from './UsulanMapsSection';
 
 interface UsulanUlpViewProps {
   reports: UsulanUlpReport[];
+  segments?: YantekDatabaseSegment[];
   accessToken: string | null;
   needsAuth: boolean;
   onReportCreated: (newReport: UsulanUlpReport, allReports: UsulanUlpReport[]) => void;
+  onReportsSynced?: (allReports: UsulanUlpReport[]) => void;
   onDeleteReport?: (reportId: string) => Promise<void>;
   onTriggerSound?: (kind: 'scan' | 'error' | 'commit') => void;
 }
@@ -113,32 +125,46 @@ async function compressPhotoForDrive(file: File): Promise<Blob> {
   });
 }
 
-function buildGoogleMapsCoordUrl(coord: string): string | null {
-  const match = coord.trim().match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
-  if (!match) return null;
-  return `https://www.google.com/maps?q=${encodeURIComponent(`${match[1]},${match[2]}`)}`;
-}
-
 export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
   reports,
+  segments = [],
   accessToken,
   needsAuth,
   onReportCreated,
+  onReportsSynced,
+  onDeleteReport,
   onTriggerSound,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<'input' | 'maps'>('input');
+  const [showCoordPickerMap, setShowCoordPickerMap] = useState<boolean>(false);
+  const [isSyncingFromSheet, setIsSyncingFromSheet] = useState<boolean>(false);
+  const [sheetUrlState, setSheetUrlState] = useState<string | null>(null);
+  const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
+  const [sheetSyncError, setSheetSyncError] = useState<string | null>(null);
+  const hasAutoSyncedRef = useRef<boolean>(false);
+  const reportsRef = useRef<UsulanUlpReport[]>(reports);
+  useEffect(() => {
+    reportsRef.current = reports;
+  }, [reports]);
   // Kolom 1: Dropdown Kategori Usulan (USULAN PERLUASAN / USULAN PERBAIKAN)
   const [kategoriUsulan, setKategoriUsulan] = useState<UsulanUlpKategori>('USULAN PERLUASAN');
   // Kolom 2: Judul Usulan
   const [judulUsulan, setJudulUsulan] = useState<string>('');
-  // Kolom 3: Input Foto (Kamera Langsung & Galeri)
+  // Kolom 3: Pemilihan Segment (mengikuti database Yantek & HVB)
+  const [segmentQuery, setSegmentQuery] = useState<string>('');
+  const [isSegmentDropdownOpen, setIsSegmentDropdownOpen] = useState<boolean>(false);
+  const [pendingSegmentForConfirm, setPendingSegmentForConfirm] =
+    useState<YantekDatabaseSegment | null>(null);
+  const [confirmedSegment, setConfirmedSegment] = useState<YantekDatabaseSegment | null>(null);
+  // Kolom 4: Input Foto (Kamera Langsung & Galeri)
   const [selectedPhotos, setSelectedPhotos] = useState<PendingPhotoItem[]>([]);
-  // Kolom 4: Koordinat Usulan (Manual & Ambil Koordinat Otomatis)
+  // Kolom 5: Koordinat Usulan (Manual & Ambil Koordinat Otomatis)
   const [koordinatUsulan, setKoordinatUsulan] = useState<string>('');
   const [isLocatingGps, setIsLocatingGps] = useState<boolean>(false);
   const [gpsNotice, setGpsNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
-  // Kolom 5: Nama Penginput (Kosong secara default agar petugas langsung mengisi)
+  // Kolom 6: Nama Penginput (Kosong secara default agar petugas langsung mengisi)
   const [namaPenginput, setNamaPenginput] = useState<string>('');
 
   // Submission & Sync states
@@ -161,6 +187,84 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+
+  const selectableSegments = useMemo(() => {
+    const validFromProps = segments.filter(
+      (s) =>
+        s.rowNumber >= 2 &&
+        s.rowNumber <= 203 &&
+        Boolean(s.segment.trim()) &&
+        !/^(UNIT\s+\d+|UNIT\s+KP|HVB\s+)/i.test(s.segment.trim())
+    );
+    if (validFromProps.length > 0) {
+      return validFromProps;
+    }
+    return DEFAULT_TEKNIK_SINJAI_DATA.segments.filter(
+      (s) => s.rowNumber >= 2 && s.rowNumber <= 203 && Boolean(s.segment.trim())
+    );
+  }, [segments]);
+
+  const filteredSegments = useMemo(() => {
+    const q = segmentQuery.trim().toUpperCase();
+    if (!q) return selectableSegments;
+    const matches = selectableSegments.filter(
+      (s) =>
+        s.segment.toUpperCase().includes(q) ||
+        s.penyulang.toUpperCase().includes(q) ||
+        s.keypoint.toUpperCase().includes(q)
+    );
+    return matches.sort((a, b) => {
+      const aStarts = a.segment.toUpperCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.segment.toUpperCase().startsWith(q) ? 0 : 1;
+      if (aStarts !== bStarts) return aStarts - bStarts;
+      return a.rowNumber - b.rowNumber;
+    });
+  }, [selectableSegments, segmentQuery]);
+
+  const handleSelectSegmentCandidate = (seg: YantekDatabaseSegment) => {
+    setSegmentQuery(seg.segment);
+    setIsSegmentDropdownOpen(false);
+    setFormBanner(null);
+    setPendingSegmentForConfirm(seg);
+  };
+
+  const handleManualSegmentTrigger = () => {
+    const q = segmentQuery.trim().toUpperCase();
+    if (!q) {
+      setFormBanner({
+        type: 'error',
+        title: 'Segment Belum Dipilih',
+        message: 'Silakan ketik atau pilih nama Segment terlebih dahulu.',
+      });
+      setIsSegmentDropdownOpen(true);
+      onTriggerSound?.('error');
+      return;
+    }
+    const exactMatch =
+      selectableSegments.find((s) => s.segment.toUpperCase() === q) || filteredSegments[0];
+    if (!exactMatch) {
+      setFormBanner({
+        type: 'error',
+        title: 'Segment Tidak Ditemukan',
+        message: `Segment "${segmentQuery.trim()}" tidak ditemukan. Silakan pilih Segment dari daftar yang tersedia.`,
+      });
+      setIsSegmentDropdownOpen(true);
+      onTriggerSound?.('error');
+      return;
+    }
+    setIsSegmentDropdownOpen(false);
+    setFormBanner(null);
+    setPendingSegmentForConfirm(exactMatch);
+  };
+
+  const handleConfirmSegment = () => {
+    if (!pendingSegmentForConfirm) return;
+    setConfirmedSegment(pendingSegmentForConfirm);
+    setSegmentQuery(pendingSegmentForConfirm.segment);
+    setPendingSegmentForConfirm(null);
+    setFormBanner(null);
+    onTriggerSound?.('scan');
+  };
 
   // Cleanup object URLs on unmount
   useEffect(() => {
@@ -284,6 +388,17 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
       return;
     }
 
+    if (!confirmedSegment) {
+      setFormBanner({
+        type: 'error',
+        title: 'Segment Belum Dipilih',
+        message: 'Silakan pilih dan konfirmasi Segment terlebih dahulu.',
+      });
+      setIsSegmentDropdownOpen(true);
+      onTriggerSound?.('error');
+      return;
+    }
+
     if (selectedPhotos.length === 0) {
       setFormBanner({
         type: 'error',
@@ -353,7 +468,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
               folder.folderId,
               compressed,
               fileName,
-              `${kategoriUsulan} - ${cleanedJudul} | Koordinat: ${cleanedKoordinat} | Penginput: ${cleanedNama}`
+              `${kategoriUsulan} - ${cleanedJudul} | Segment: ${confirmedSegment.segment} (${confirmedSegment.penyulang}) | Koordinat: ${cleanedKoordinat} | Penginput: ${cleanedNama}`
             );
             uploadedFotoLinks.push(uploaded);
           }
@@ -372,6 +487,9 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
         tanggalUsulan,
         kategoriUsulan,
         judulUsulan: cleanedJudul,
+        penyulang: confirmedSegment.penyulang,
+        keypoint: confirmedSegment.keypoint,
+        segment: confirmedSegment.segment,
         koordinatUsulan: cleanedKoordinat,
         namaPenginput: cleanedNama,
         driveFolderId,
@@ -428,6 +546,9 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
       selectedPhotos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
       setSelectedPhotos([]);
       setJudulUsulan('');
+      setSegmentQuery('');
+      setConfirmedSegment(null);
+      setIsSegmentDropdownOpen(false);
       setKoordinatUsulan('');
       setNamaPenginput('');
       setGpsNotice(null);
@@ -491,39 +612,148 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
     }
   };
 
-  const currentMapsUrl = buildGoogleMapsCoordUrl(koordinatUsulan);
+  const handleSyncIncomingFromSheet = async (interactive: boolean) => {
+    setIsSyncingFromSheet(true);
+    setSheetSyncError(null);
+    try {
+      const token = interactive
+        ? await resolveActiveGoogleToken()
+        : accessToken && !needsAuth
+        ? accessToken
+        : null;
+      if (!token) {
+        if (interactive) {
+          setSheetSyncError(
+            'Sesi Google Workspace belum aktif. Silakan login Google untuk membaca usulan dari Sheet USULAN.'
+          );
+          onTriggerSound?.('error');
+        }
+        return;
+      }
+
+      const res = await fetchUsulanReportsFromTeknikSheet(token);
+      if (res.sheetUrl) {
+        setSheetUrlState(res.sheetUrl);
+      }
+      if (res.reports.length > 0) {
+        const merged = mergeUsulanUlpReports(reportsRef.current, res.reports);
+        saveStoredUsulanUlpReports(merged);
+        onReportsSynced?.(merged);
+      }
+      const now = new Date();
+      setLastSyncedLabel(
+        `${now.toLocaleDateString('id-ID')} ${now.toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}`
+      );
+      if (interactive) {
+        onTriggerSound?.('scan');
+      }
+    } catch (err: any) {
+      if (interactive) {
+        setSheetSyncError(
+          err?.message || 'Gagal mengambil data Usulan dari Spreadsheet Sheet USULAN.'
+        );
+        onTriggerSound?.('error');
+      }
+    } finally {
+      setIsSyncingFromSheet(false);
+    }
+  };
+
+  useEffect(() => {
+    if (hasAutoSyncedRef.current || !accessToken || needsAuth) return;
+    hasAutoSyncedRef.current = true;
+    handleSyncIncomingFromSheet(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessToken, needsAuth]);
+
+  const currentMapsUrl = buildGoogleMapsOpenUrl(koordinatUsulan);
 
   return (
     <div className="space-y-5">
-      {formBanner && (
-        <div
-          className={`rounded-2xl p-3.5 sm:p-4 border flex items-start gap-3 ${
-            formBanner.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-100'
-              : formBanner.type === 'warning'
-              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100'
-              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-100'
-          }`}
-        >
-          {formBanner.type === 'success' ? (
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-          ) : (
-            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-          )}
-          <div className="flex-1 min-w-0">
-            <div className="text-xs sm:text-sm font-bold">{formBanner.title}</div>
-            <div className="text-xs mt-0.5 opacity-90">{formBanner.message}</div>
-          </div>
+      {/* Sub-Menu Navigasi Usulan ULP (Input Baru & Google Maps Usulan Masuk) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-2 shadow-xs">
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => setFormBanner(null)}
-            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-            aria-label="Tutup notifikasi"
+            onClick={() => setActiveSubTab('input')}
+            className={`min-h-[46px] px-3 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+              activeSubTab === 'input'
+                ? 'bg-[#083d54] text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
           >
-            <X className="w-4 h-4" />
+            <PlusCircle className="w-4 h-4 shrink-0" />
+            <span>Input Usulan Baru</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('maps')}
+            className={`min-h-[46px] px-3 sm:px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+              activeSubTab === 'maps'
+                ? 'bg-[#083d54] text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Compass className="w-4 h-4 shrink-0 text-[#facc15]" />
+            <span>Usulan Masuk &amp; Maps</span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-mono ${
+                activeSubTab === 'maps'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-sky-100 dark:bg-sky-900/60 text-[#083d54] dark:text-cyan-200'
+              }`}
+            >
+              {reports.length}
+            </span>
           </button>
         </div>
-      )}
+      </div>
+
+      {activeSubTab === 'maps' ? (
+        <UsulanMapsSection
+          reports={reports}
+          isSyncingFromSheet={isSyncingFromSheet}
+          sheetUrl={sheetUrlState}
+          lastSyncedLabel={lastSyncedLabel}
+          syncError={sheetSyncError}
+          onSyncFromSheet={() => handleSyncIncomingFromSheet(true)}
+          onDeleteReport={onDeleteReport}
+          onTriggerSound={onTriggerSound}
+        />
+      ) : (
+        <>
+          {formBanner && (
+            <div
+              className={`rounded-2xl p-3.5 sm:p-4 border flex items-start gap-3 ${
+                formBanner.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-100'
+                  : formBanner.type === 'warning'
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-100'
+              }`}
+            >
+              {formBanner.type === 'success' ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <div className="flex-1 min-w-0">
+                <div className="text-xs sm:text-sm font-bold">{formBanner.title}</div>
+                <div className="text-xs mt-0.5 opacity-90">{formBanner.message}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormBanner(null)}
+                className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Tutup notifikasi"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
       {/* Main Form Card */}
       <form
@@ -579,11 +809,146 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
           />
         </div>
 
-        {/* KOLOM 3: INPUT FOTO (KAMERA LANGSUNG & UPLOAD GALERI) */}
+        {/* KOLOM 3: PEMILIHAN SEGMENT (SEPERTI REALISASI YANTEK & HVB) */}
+        <div className="space-y-2">
+          <label className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
+            3. Pilih Segment <span className="text-rose-500">*</span>
+          </label>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={segmentQuery}
+                onFocus={() => setIsSegmentDropdownOpen(true)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSegmentQuery(val);
+                  if (
+                    confirmedSegment &&
+                    val.trim().toUpperCase() !== confirmedSegment.segment.toUpperCase()
+                  ) {
+                    setConfirmedSegment(null);
+                  }
+                  setIsSegmentDropdownOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleManualSegmentTrigger();
+                  }
+                }}
+                placeholder="Ketik atau pilih nama segment..."
+                className="w-full min-h-[46px] pl-10 pr-9 py-2.5 text-xs sm:text-sm font-mono text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0b4f6c] focus:border-[#0b4f6c] placeholder:font-sans placeholder:text-slate-400"
+              />
+              {segmentQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSegmentQuery('');
+                    setConfirmedSegment(null);
+                    setIsSegmentDropdownOpen(true);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  title="Bersihkan"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleManualSegmentTrigger}
+              className="min-h-[46px] px-4 py-2.5 text-xs font-bold text-white bg-[#0b4f6c] hover:bg-[#083d54] rounded-xl flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Pilih Segment</span>
+            </button>
+          </div>
+
+          {isSegmentDropdownOpen && (
+            <div className="mt-1.5 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800 z-30">
+              <div className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800/80 flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span>Daftar Segment ({filteredSegments.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setIsSegmentDropdownOpen(false)}
+                  className="text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                >
+                  Tutup
+                </button>
+              </div>
+              {filteredSegments.length > 0 ? (
+                filteredSegments.map((seg) => (
+                  <button
+                    key={`${seg.rowNumber}-${seg.segment}-${seg.keypoint}`}
+                    type="button"
+                    onClick={() => handleSelectSegmentCandidate(seg)}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                  >
+                    <div className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                      {seg.segment}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <span>Penyulang: {seg.penyulang}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Keypoint: {seg.keypoint}</span>
+                    </div>
+                  </button>
+                ))
+              ) : (
+                <div className="px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400">
+                  Segment tidak ditemukan.
+                </div>
+              )}
+            </div>
+          )}
+
+          {confirmedSegment && (
+            <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono flex-1">
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    SEGMENT
+                  </span>
+                  <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                    {confirmedSegment.segment}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    KEYPOINT
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {confirmedSegment.keypoint}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400 block">
+                    PENYULANG
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {confirmedSegment.penyulang}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSegmentForConfirm(confirmedSegment)}
+                className="text-xs font-semibold text-sky-700 dark:text-sky-300 hover:underline self-start sm:self-center shrink-0"
+              >
+                Ganti Segment
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* KOLOM 4: INPUT FOTO (KAMERA LANGSUNG & UPLOAD GALERI) */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <label className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
-              3. Input Foto Usulan <span className="text-rose-500">*</span>
+              4. Input Foto Usulan <span className="text-rose-500">*</span>
             </label>
             {selectedPhotos.length > 0 && (
               <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -677,13 +1042,13 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
           )}
         </div>
 
-        {/* KOLOM 4: KOORDINAT USULAN (MANUAL & AMBIL KOORDINAT OTOMATIS) */}
+        {/* KOLOM 5: KOORDINAT USULAN (MANUAL & AMBIL KOORDINAT OTOMATIS) */}
         <div className="space-y-1.5">
           <label
             htmlFor="usulan-koordinat"
             className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100"
           >
-            4. Koordinat Usulan <span className="text-rose-500">*</span>
+            5. Koordinat Usulan <span className="text-rose-500">*</span>
           </label>
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
@@ -728,8 +1093,17 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
               <span>{gpsNotice.text}</span>
             </div>
           )}
-          {currentMapsUrl && (
-            <div className="pt-0.5">
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowCoordPickerMap((prev) => !prev)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors"
+            >
+              <Compass className="w-3.5 h-3.5 text-[#0b4f6c] dark:text-cyan-400" />
+              <span>{showCoordPickerMap ? 'Tutup Peta Google Maps' : 'Pilih Titik di Google Maps'}</span>
+            </button>
+
+            {currentMapsUrl && (
               <a
                 href={currentMapsUrl}
                 target="_blank"
@@ -737,19 +1111,34 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[#0b4f6c] dark:text-cyan-300 hover:underline"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>Cek titik lokasi di Google Maps</span>
+                <span>Buka titik di Google Maps</span>
               </a>
+            )}
+          </div>
+          {showCoordPickerMap && (
+            <div className="pt-1.5">
+              <UsulanCoordinatePickerMap
+                koordinatValue={koordinatUsulan}
+                onPickCoordinate={(formatted) => {
+                  setKoordinatUsulan(formatted);
+                  setGpsNotice({
+                    type: 'success',
+                    text: `Titik dipilih dari Google Maps (${formatted}).`,
+                  });
+                  onTriggerSound?.('scan');
+                }}
+              />
             </div>
           )}
         </div>
 
-        {/* KOLOM 5: NAMA PENGINPUT (DEFAULT KOSONG) */}
+        {/* KOLOM 6: NAMA PENGINPUT (DEFAULT KOSONG) */}
         <div className="space-y-1.5">
           <label
             htmlFor="usulan-penginput"
             className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100"
           >
-            5. Nama Penginput <span className="text-rose-500">*</span>
+            6. Nama Penginput <span className="text-rose-500">*</span>
           </label>
           <div className="relative">
             <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -787,6 +1176,31 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
           </button>
         </div>
       </form>
+
+          {reports.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('maps')}
+              className="w-full rounded-2xl border border-sky-200 dark:border-sky-800/80 bg-sky-50/80 dark:bg-sky-950/30 hover:bg-sky-100/80 dark:hover:bg-sky-950/50 px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#0b4f6c] text-white flex items-center justify-center shrink-0">
+                  <MapPin className="w-4 h-4 text-[#facc15]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                    Lihat {reports.length} Usulan Masuk di Google Maps
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                    Buka peta sebaran dan navigasi langsung ke setiap titik usulan
+                  </div>
+                </div>
+              </div>
+              <ExternalLink className="w-4 h-4 text-[#0b4f6c] dark:text-cyan-300 shrink-0" />
+            </button>
+          )}
+        </>
+      )}
 
       {/* POPUP KONFIRMASI PENGIRIMAN USULAN ULP */}
       {successPopup && (
@@ -837,6 +1251,15 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
                   {successPopup.report.judulUsulan}
                 </span>
               </div>
+              {successPopup.report.segment && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Segment:</span>
+                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300 text-right break-words max-w-[65%]">
+                    {successPopup.report.segment}
+                    {successPopup.report.penyulang ? ` (${successPopup.report.penyulang})` : ''}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <span className="text-slate-500 dark:text-slate-400">Koordinat:</span>
                 <span className="font-mono font-semibold text-slate-900 dark:text-white text-right">
@@ -879,25 +1302,127 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
               </div>
             )}
 
-            <div className="flex flex-col sm:flex-row gap-2 pt-1">
-              {successPopup.sheetUrl && (
+            <div className="flex flex-col gap-2 pt-1">
+              {buildGoogleMapsOpenUrl(
+                successPopup.report.koordinatUsulan,
+                successPopup.report.judulUsulan
+              ) && (
                 <a
-                  href={successPopup.sheetUrl}
+                  href={
+                    buildGoogleMapsOpenUrl(
+                      successPopup.report.koordinatUsulan,
+                      successPopup.report.judulUsulan
+                    ) || '#'
+                  }
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex-1 min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full min-h-[44px] px-4 py-2.5 bg-[#0b4f6c] hover:bg-[#083d54] text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                  <span>Buka Sheet USULAN</span>
+                  <MapPin className="w-4 h-4 text-[#facc15] shrink-0" />
+                  <span>Buka Lokasi di Google Maps</span>
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                 </a>
               )}
+              <div className="flex flex-col sm:flex-row gap-2">
+                {successPopup.sheetUrl && (
+                  <a
+                    href={successPopup.sheetUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                    <span>Buka Sheet USULAN</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuccessPopup(null);
+                    setActiveSubTab('maps');
+                  }}
+                  className="flex-1 min-h-[44px] px-4 py-2.5 bg-sky-100 hover:bg-sky-200 dark:bg-sky-950/60 dark:hover:bg-sky-900/70 text-[#083d54] dark:text-cyan-200 text-xs sm:text-sm font-bold rounded-xl transition-colors"
+                >
+                  Lihat di Peta Usulan
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setSuccessPopup(null)}
-                className="flex-1 min-h-[44px] px-4 py-2.5 bg-[#083d54] hover:bg-[#062d3f] text-white text-xs sm:text-sm font-bold rounded-xl transition-colors"
+                className="w-full min-h-[44px] px-4 py-2.5 bg-[#083d54] hover:bg-[#062d3f] text-white text-xs sm:text-sm font-bold rounded-xl transition-colors"
               >
                 Selesai / Input Baru
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* POPUP KONFIRMASI SEGMENT */}
+      {pendingSegmentForConfirm && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-xs p-3 pb-[calc(env(safe-area-inset-bottom,0px)+5.5rem)] sm:pb-4"
+          onClick={() => setPendingSegmentForConfirm(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl sm:rounded-2xl p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white font-display">
+                  Konfirmasi Segment Usulan
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Pastikan Segment, Keypoint, dan Penyulang sudah sesuai.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingSegmentForConfirm(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5 text-xs font-mono">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500 dark:text-slate-400">Segment:</span>
+                <span className="font-bold text-emerald-700 dark:text-emerald-400 text-right">
+                  {pendingSegmentForConfirm.segment}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+                <span className="text-slate-500 dark:text-slate-400">Keypoint:</span>
+                <span className="font-bold text-slate-900 dark:text-white text-right">
+                  {pendingSegmentForConfirm.keypoint}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">Penyulang:</span>
+                <span className="font-bold text-sky-700 dark:text-sky-400 text-right">
+                  {pendingSegmentForConfirm.penyulang}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingSegmentForConfirm(null)}
+                className="min-h-[44px] px-4 py-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 rounded-xl transition-colors"
+              >
+                Pilih Ulang
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSegment}
+                className="min-h-[44px] px-4 py-2.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl flex items-center justify-center gap-1.5 transition-colors shadow-xs"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Konfirmasi</span>
               </button>
             </div>
           </div>

@@ -44,6 +44,84 @@ export function parseLatLngCoordinate(raw: string | null | undefined): ParsedLat
 }
 
 /**
+ * Extracts latitude/longitude either from direct coordinate strings
+ * or from embedded Google Maps URLs (?q=lat,lng, @lat,lng, query=lat,lng, etc.).
+ */
+export function extractLatLngFromText(raw: string | null | undefined): ParsedLatLng | null {
+  const direct = parseLatLngCoordinate(raw);
+  if (direct) return direct;
+
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return null;
+
+  const urlCoordMatch = cleaned.match(
+    /(?:[?&](?:q|query|ll|destination|center)=|@)(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)/i
+  );
+  if (!urlCoordMatch) return null;
+
+  const lat = Number(urlCoordMatch[1]);
+  const lng = Number(urlCoordMatch[2]);
+  if (
+    !Number.isFinite(lat) ||
+    !Number.isFinite(lng) ||
+    lat < -90 ||
+    lat > 90 ||
+    lng < -180 ||
+    lng > 180
+  ) {
+    return null;
+  }
+
+  return { lat, lng };
+}
+
+/**
+ * Builds a Google Maps URL that opens a specific location or search query.
+ */
+export function buildGoogleMapsOpenUrl(
+  koordinat: string | null | undefined,
+  fallbackQuery?: string | null
+): string | null {
+  const cleaned = String(koordinat || '').trim();
+  const parsed = extractLatLngFromText(cleaned);
+  if (parsed) {
+    return `https://www.google.com/maps/search/?api=1&query=${parsed.lat},${parsed.lng}`;
+  }
+
+  if (/^https?:\/\/(www\.)?(google\.com\/maps|maps\.google\.com|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(cleaned)) {
+    return cleaned;
+  }
+
+  const queryText =
+    (cleaned && cleaned !== '-' ? cleaned : '') ||
+    String(fallbackQuery || '').trim();
+  if (!queryText) return null;
+
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryText)}`;
+}
+
+/**
+ * Builds a Google Maps Directions URL to navigate to the location.
+ */
+export function buildGoogleMapsDirectionsUrl(
+  koordinat: string | null | undefined,
+  fallbackQuery?: string | null
+): string | null {
+  const cleaned = String(koordinat || '').trim();
+  const parsed = extractLatLngFromText(cleaned);
+  if (parsed) {
+    return `https://www.google.com/maps/dir/?api=1&destination=${parsed.lat},${parsed.lng}`;
+  }
+
+  const queryText =
+    (cleaned && cleaned !== '-' ? cleaned : '') ||
+    String(fallbackQuery || '').trim();
+  if (!queryText) return null;
+
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(queryText)}`;
+}
+
+/**
  * Parses segment target length from DATA_BASE (e.g., "2,45", "2.45", "2,45 KMS")
  * into a positive number in KMS.
  */
