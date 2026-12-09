@@ -1,11 +1,11 @@
 node_modules/
-dist/
+/dist/
 .git/
 *.log
 .env
 .env.*
 !.env.example
-data/
+/data/
 public/assets/aistudio/image_*.png
 public/assets/aistudio/Paste_*
 public/assets/aistudio/MASTER_GARDU_*
