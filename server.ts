@@ -18,6 +18,11 @@ import type {
   UsulanUlpReport,
   SegmentCompletionStatus,
 } from './src/types/warehouse.ts';
+import type {
+  PengukuranRecord,
+  PendingKvaApproval,
+  TrafoManagementRecord as GarduTrafoManagementRecord,
+} from './src/types/gardu.ts';
 import {
   parseTeknikSinjaiCsv,
   DEFAULT_TEKNIK_SINJAI_DATA,
@@ -37,6 +42,12 @@ const TEKNIK_SINJAI_CSV_PATH = path.resolve(
   __dirname,
   'public/assets/aistudio/TEKNIK_SINJAI_cec1caee'
 );
+const MASTER_GARDU_CSV_PATH = path.resolve(
+  __dirname,
+  'public/assets/aistudio/MASTER_GARDU_5636f093'
+);
+const DEFAULT_MASTER_GARDU_CSV_URL =
+  'https://docs.google.com/spreadsheets/d/1c1A1z-1kjPoLYmNCMuYUqQLi_5MAgdP8LQL-3O2Ukhg/export?format=csv&gid=941286950';
 const DATA_DIR = path.resolve(__dirname, 'data');
 const STATE_FILE_PATH = path.resolve(DATA_DIR, 'warehouse_state.json');
 const EXPORT_CSV_PATH = path.resolve(DATA_DIR, 'MATERIAL_MASUK.csv');
@@ -79,6 +90,9 @@ interface WarehouseState {
   hvbEvidenList?: HvbEvidenRecord[];
   usulanUlpReports?: UsulanUlpReport[];
   trafoRecords?: TrafoManagementRecord[];
+  pengukuranRecords?: PengukuranRecord[];
+  kvaApprovals?: PendingKvaApproval[];
+  garduTrafoRecords?: GarduTrafoManagementRecord[];
   logs: ScanLogEntry[];
   counters: {
     inboundAddedCount: number;
@@ -583,6 +597,15 @@ function saveState(state: WarehouseState): void {
   if (!Array.isArray(state.usulanUlpReports)) {
     state.usulanUlpReports = [];
   }
+  if (!Array.isArray(state.pengukuranRecords)) {
+    state.pengukuranRecords = [];
+  }
+  if (!Array.isArray(state.kvaApprovals)) {
+    state.kvaApprovals = [];
+  }
+  if (!Array.isArray(state.garduTrafoRecords)) {
+    state.garduTrafoRecords = [];
+  }
   state.rows.forEach((r: MaterialRow, idx: number) => {
     r.rowNumber = idx + 2;
     r.status = normalizeStatus(r.status);
@@ -627,6 +650,9 @@ function createCleanWarehouseState(): WarehouseState {
     hvbReports: [],
     hvbEvidenList: [],
     usulanUlpReports: [],
+    pengukuranRecords: [],
+    kvaApprovals: [],
+    garduTrafoRecords: [],
     logs: [
       {
         id: `clean-log-${Date.now()}`,
@@ -677,6 +703,15 @@ function loadState(): WarehouseState {
         }
         if (!Array.isArray(parsed.usulanUlpReports)) {
           parsed.usulanUlpReports = [];
+        }
+        if (!Array.isArray(parsed.pengukuranRecords)) {
+          parsed.pengukuranRecords = [];
+        }
+        if (!Array.isArray(parsed.kvaApprovals)) {
+          parsed.kvaApprovals = [];
+        }
+        if (!Array.isArray(parsed.garduTrafoRecords)) {
+          parsed.garduTrafoRecords = [];
         }
         parsed.rows = parsed.rows.map((r, idx) => ({
           ...r,
@@ -2292,6 +2327,281 @@ async function startServer() {
     ).trim();
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ googleMapsApiKey });
+  });
+
+  const parseCsvTextToRows = (csvText: string): string[][] => {
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let token = '';
+    let inQuotes = false;
+    for (let i = 0; i < csvText.length; i++) {
+      const ch = csvText[i];
+      const next = csvText[i + 1];
+      if (ch === '"') {
+        if (inQuotes && next === '"') {
+          token += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        row.push(token.trim());
+        token = '';
+      } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
+        if (ch === '\r' && next === '\n') i++;
+        row.push(token.trim());
+        if (row.some((c) => c !== '')) rows.push(row);
+        row = [];
+        token = '';
+      } else {
+        token += ch;
+      }
+    }
+    if (token || row.length > 0) {
+      row.push(token.trim());
+      if (row.some((c) => c !== '')) rows.push(row);
+    }
+    return rows;
+  };
+
+  const resolveAllowedGoogleCsvUrl = (rawUrl?: unknown): string | null => {
+    const candidate = String(rawUrl || '').trim();
+    if (!candidate) return DEFAULT_MASTER_GARDU_CSV_URL;
+    try {
+      const parsed = new URL(candidate);
+      if (
+        parsed.protocol === 'https:' &&
+        parsed.hostname === 'docs.google.com' &&
+        parsed.pathname.startsWith('/spreadsheets/')
+      ) {
+        return parsed.toString();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const loadMasterGarduCsvText = async (rawUrl?: unknown): Promise<string> => {
+    const safeUrl = resolveAllowedGoogleCsvUrl(rawUrl);
+    if (safeUrl) {
+      try {
+        const resp = await fetch(safeUrl, {
+          signal: AbortSignal.timeout(8000),
+          headers: { Accept: 'text/csv,text/plain,*/*' },
+        });
+        if (resp.ok) {
+          const text = await resp.text();
+          const trimmed = text.trim();
+          if (trimmed && !trimmed.startsWith('<!DOCTYPE') && !trimmed.startsWith('<html')) {
+            return text;
+          }
+        }
+      } catch {
+        // fallback to bundled MASTER_GARDU CSV asset
+      }
+    }
+    if (fs.existsSync(MASTER_GARDU_CSV_PATH)) {
+      return fs.readFileSync(MASTER_GARDU_CSV_PATH, 'utf8');
+    }
+    return '';
+  };
+
+  app.get('/api/master-gardu-csv', async (req, res) => {
+    if (req.query.url && !resolveAllowedGoogleCsvUrl(req.query.url)) {
+      return res.status(400).json({
+        success: false,
+        message: 'URL Spreadsheet tidak valid. Hanya URL Google Sheets HTTPS yang diizinkan.',
+      });
+    }
+    try {
+      const csvText = await loadMasterGarduCsvText(req.query.url);
+      if (!csvText) {
+        return res.status(404).json({
+          success: false,
+          message: 'Data MASTER_GARDU tidak tersedia.',
+        });
+      }
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(csvText);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        message: err?.message || 'Gagal memuat MASTER_GARDU CSV.',
+      });
+    }
+  });
+
+  app.get('/api/refresh-substations', async (req, res) => {
+    if (req.query.url && !resolveAllowedGoogleCsvUrl(req.query.url)) {
+      return res.status(400).json({
+        success: false,
+        message: 'URL Spreadsheet tidak valid. Hanya URL Google Sheets HTTPS yang diizinkan.',
+      });
+    }
+    try {
+      const csvText = await loadMasterGarduCsvText(req.query.url);
+      const rows = csvText ? parseCsvTextToRows(csvText) : [];
+      return res.json({
+        success: rows.length > 0,
+        rows,
+        count: Math.max(0, rows.length - 1),
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        rows: [],
+        message: err?.message || 'Gagal menyegarkan data gardu.',
+      });
+    }
+  });
+
+  app.get('/api/spreadsheet/records', (_req, res) => {
+    const records = Array.isArray(warehouseState.pengukuranRecords)
+      ? warehouseState.pengukuranRecords
+      : [];
+    return res.json({
+      success: true,
+      records,
+    });
+  });
+
+  app.post('/api/spreadsheet/pengukuran', (req, res) => {
+    const body = req.body || {};
+    const incomingList: PengukuranRecord[] = Array.isArray(body.records)
+      ? body.records
+      : body.record && typeof body.record === 'object'
+      ? [body.record]
+      : [];
+
+    if (incomingList.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payload pengukuran tidak valid.',
+      });
+    }
+
+    if (!Array.isArray(warehouseState.pengukuranRecords)) {
+      warehouseState.pengukuranRecords = [];
+    }
+
+    let lastUsid = '';
+    for (const item of incomingList) {
+      if (!item || typeof item !== 'object' || !item.garduId) continue;
+      const recId = String(item.id || `PNG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+      const normalized: PengukuranRecord = {
+        ...item,
+        id: recId,
+        garduId: String(item.garduId).trim(),
+        namaGardu: String(item.namaGardu || item.garduId).trim(),
+        syncedToSpreadsheet: true,
+        syncPending: false,
+        isOfflineRecord: false,
+      };
+      lastUsid = String(normalized.usid || normalized.ulp || '').toUpperCase();
+      const idx = warehouseState.pengukuranRecords.findIndex((r) => r.id === recId);
+      if (idx >= 0) {
+        warehouseState.pengukuranRecords[idx] = normalized;
+      } else {
+        warehouseState.pengukuranRecords.unshift(normalized);
+      }
+    }
+
+    saveState(warehouseState);
+
+    const countForUlp = lastUsid
+      ? warehouseState.pengukuranRecords.filter(
+          (r) => String(r.usid || r.ulp || '').toUpperCase() === lastUsid
+        ).length
+      : warehouseState.pengukuranRecords.length;
+
+    return res.json({
+      success: true,
+      countForUlp,
+      totalRecords: warehouseState.pengukuranRecords.length,
+    });
+  });
+
+  app.get('/api/kva-approvals', (_req, res) => {
+    const approvals = Array.isArray(warehouseState.kvaApprovals)
+      ? warehouseState.kvaApprovals
+      : [];
+    return res.json({
+      success: true,
+      approvals,
+    });
+  });
+
+  app.post('/api/kva-approvals', (req, res) => {
+    const approval = req.body?.approval as PendingKvaApproval | undefined;
+    if (!approval || typeof approval !== 'object' || !approval.id || !approval.garduId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payload persetujuan kVA tidak valid.',
+      });
+    }
+    if (!Array.isArray(warehouseState.kvaApprovals)) {
+      warehouseState.kvaApprovals = [];
+    }
+    const idx = warehouseState.kvaApprovals.findIndex((a) => a.id === approval.id);
+    if (idx >= 0) {
+      warehouseState.kvaApprovals[idx] = approval;
+    } else {
+      warehouseState.kvaApprovals.unshift(approval);
+    }
+    saveState(warehouseState);
+    return res.json({
+      success: true,
+      approval,
+    });
+  });
+
+  app.get('/api/trafo-management', (_req, res) => {
+    const records = Array.isArray(warehouseState.garduTrafoRecords)
+      ? warehouseState.garduTrafoRecords
+      : [];
+    return res.json({
+      success: true,
+      records,
+    });
+  });
+
+  app.post('/api/trafo-management', (req, res) => {
+    const body = req.body || {};
+    const incomingList: GarduTrafoManagementRecord[] = Array.isArray(body.records)
+      ? body.records
+      : body.record && typeof body.record === 'object'
+      ? [body.record]
+      : [];
+
+    if (incomingList.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payload trafo-management tidak valid.',
+      });
+    }
+
+    if (!Array.isArray(warehouseState.garduTrafoRecords)) {
+      warehouseState.garduTrafoRecords = [];
+    }
+
+    for (const item of incomingList) {
+      if (!item || typeof item !== 'object' || !item.id) continue;
+      const idx = warehouseState.garduTrafoRecords.findIndex((r) => r.id === item.id);
+      if (idx >= 0) {
+        warehouseState.garduTrafoRecords[idx] = item;
+      } else {
+        warehouseState.garduTrafoRecords.unshift(item);
+      }
+    }
+
+    saveState(warehouseState);
+    return res.json({
+      success: true,
+      totalRecords: warehouseState.garduTrafoRecords.length,
+      records: warehouseState.garduTrafoRecords,
+    });
   });
 
   app.use('/api', (req, res) => {

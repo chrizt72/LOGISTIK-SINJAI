@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Zap, PlusCircle, History, Database } from 'lucide-react';
+import { Zap, PlusCircle, History, Database, Gauge } from 'lucide-react';
 import { TrafoManagementSection } from './TrafoManagementSection';
 import { DataGarduSection } from './DataGarduSection';
+import { PengukuranGarduSection } from './gardu/PengukuranGarduSection';
 import {
   YANTEK_PELAKSANA_UNITS,
   HVB_PELAKSANA_UNITS,
@@ -26,12 +27,12 @@ export const MasterGarduView: React.FC<MasterGarduViewProps> = ({
   onTriggerSound,
 }) => {
   const [activeSubMenu, setActiveSubMenu] = useState<
-    'mutasi' | 'sisip' | 'riwayat' | 'data_gardu'
+    'mutasi' | 'sisip' | 'riwayat' | 'data_gardu' | 'pengukuran'
   >('data_gardu');
 
   return (
     <div className="space-y-4">
-      {/* Sub-Menu Master Gardu: Data Gardu, Manajemen Trafo, Sisip Trafo, Riwayat Trafo */}
+      {/* Sub-Menu Master Gardu: Data Gardu, Pengukuran Gardu, Manajemen Trafo, Sisip Trafo, Riwayat Trafo */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 shadow-xs">
         <button
           type="button"
@@ -44,6 +45,19 @@ export const MasterGarduView: React.FC<MasterGarduViewProps> = ({
         >
           <Database className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">Data Gardu</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubMenu('pengukuran')}
+          className={`min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
+            activeSubMenu === 'pengukuran'
+              ? 'bg-sky-700 text-white shadow-sm'
+              : 'text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40'
+          }`}
+        >
+          <Gauge className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="truncate">Pengukuran Gardu</span>
         </button>
 
         <button
@@ -88,6 +102,11 @@ export const MasterGarduView: React.FC<MasterGarduViewProps> = ({
 
       {activeSubMenu === 'data_gardu' ? (
         <DataGarduSection
+          accessToken={accessToken}
+          onTriggerSound={onTriggerSound}
+        />
+      ) : activeSubMenu === 'pengukuran' ? (
+        <PengukuranGarduSection
           accessToken={accessToken}
           onTriggerSound={onTriggerSound}
         />
