@@ -17,6 +17,7 @@ import {
   HvbEvidenUploadedFile,
   UsulanUlpReport,
   UsulanUlpUploadedFile,
+  USULAN_ULP_KATEGORI_OPTIONS,
   YantekDatabaseSegment,
   TrafoManagementRecord,
   DataGarduSheetHeaders,
@@ -2915,9 +2916,14 @@ function parseRawUsulanSheetRows(rawVals: string[][]): UsulanNormalizedRowParts[
     const timestampInput = formatSheetTextDateCell(row[idxWaktu], true);
     const tanggalUsulan = formatSheetTextDateCell(row[idxTanggal], false);
     const kategoriRaw = String(row[idxKategori] || '').trim().toUpperCase();
-    const kategoriUsulan: UsulanUlpReport['kategoriUsulan'] = kategoriRaw.includes('PERBAIKAN')
-      ? 'USULAN PERBAIKAN'
-      : 'USULAN PERLUASAN';
+    const kategoriUsulan: UsulanUlpReport['kategoriUsulan'] =
+      kategoriRaw.includes('PANGKAS') ||
+      kategoriRaw.includes('TEBANG') ||
+      kategoriRaw.includes('BUTUH PADAM')
+        ? 'PANGKAS/TEBANG BUTUH PADAM'
+        : kategoriRaw.includes('PERBAIKAN')
+        ? 'USULAN PERBAIKAN'
+        : 'USULAN PERLUASAN';
     const judulUsulan = String(row[idxJudul] ?? '').trim();
     const penyulang = idxPenyulang >= 0 ? String(row[idxPenyulang] || '-').trim() || '-' : '-';
     const keypoint = idxKeypoint >= 0 ? String(row[idxKeypoint] || '-').trim() || '-' : '-';
@@ -2981,7 +2987,7 @@ function parseRawUsulanSheetRows(rawVals: string[][]): UsulanNormalizedRowParts[
 // - SHEET "DATA_BASE" (gid=0): PENYULANG, KEYPOINT, SEGMENT, PANJANG KMS, DETAIL PEKERJAAN
 // - SHEET "YANTEK" (gid=896667653): REALISASI HARIAN PEKERJAAN YANTEK
 // - SHEET "HVB" (gid=1954293988): REALISASI HARIAN HAR VOLUME BASED (HVB)
-// - SHEET "USULAN" (gid=881646096): USULAN ULP (PERLUASAN / PERBAIKAN)
+// - SHEET "USULAN" (gid=881646096): USULAN ULP (PERLUASAN / PERBAIKAN / PANGKAS/TEBANG BUTUH PADAM)
 // ============================================================================
 
 export const YANTEK_DATABASE_GID = 0;
@@ -4897,8 +4903,48 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           tabMeta,
           USULAN_SHEET_HEADERS.length,
           mergedUsulanRows.length,
-          [165, 130, 175, 290, 160, 140, 220, 300, 190, 320, 180, 145]
+          [165, 130, 235, 290, 160, 140, 220, 300, 190, 320, 180, 145]
         );
+
+        if (tabMeta) {
+          await sheetsFetchWithRetry(
+            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+              spreadsheetId
+            )}:batchUpdate`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                requests: [
+                  {
+                    setDataValidation: {
+                      range: {
+                        sheetId: tabMeta.sheetId,
+                        startRowIndex: 1,
+                        endRowIndex: Math.max(mergedUsulanRows.length + 200, 500),
+                        startColumnIndex: 2,
+                        endColumnIndex: 3,
+                      },
+                      rule: {
+                        condition: {
+                          type: 'ONE_OF_LIST',
+                          values: USULAN_ULP_KATEGORI_OPTIONS.map((opt) => ({
+                            userEnteredValue: opt,
+                          })),
+                        },
+                        showCustomUi: true,
+                        strict: false,
+                      },
+                    },
+                  },
+                ],
+              }),
+            }
+          ).catch(() => {});
+        }
       }
     }
 

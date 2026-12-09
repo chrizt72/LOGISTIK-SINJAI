@@ -83,13 +83,18 @@ const UsulanAdvancedMarker: React.FC<UsulanAdvancedMarkerProps> = ({
   }, [reportId, marker]);
 
   const isPerbaikan = kategori === 'USULAN PERBAIKAN';
+  const isPangkas = kategori === 'PANGKAS/TEBANG BUTUH PADAM';
   const pinBackground = isSelected
     ? '#dc2626'
+    : isPangkas
+    ? '#7c3aed'
     : isPerbaikan
     ? '#ea580c'
     : '#0284c7';
   const pinBorder = isSelected
     ? '#991b1b'
+    : isPangkas
+    ? '#5b21b6'
     : isPerbaikan
     ? '#9a3412'
     : '#075985';
@@ -335,6 +340,10 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
     () => reports.filter((r) => r.kategoriUsulan === 'USULAN PERBAIKAN').length,
     [reports]
   );
+  const countPangkas = useMemo(
+    () => reports.filter((r) => r.kategoriUsulan === 'PANGKAS/TEBANG BUTUH PADAM').length,
+    [reports]
+  );
   const countWithCoords = useMemo(
     () => enrichedReports.filter((e) => e.parsedCoord !== null).length,
     [enrichedReports]
@@ -345,7 +354,7 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
       {/* Ringkasan & Filter */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
         {/* Metrics Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/80 px-3 py-2.5">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               Total Usulan Masuk
@@ -370,7 +379,15 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
               {countPerbaikan}
             </div>
           </div>
-          <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 px-3 py-2.5">
+          <div className="rounded-xl bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/70 px-3 py-2.5">
+            <div className="text-[11px] font-medium text-violet-700 dark:text-violet-300 leading-tight">
+              Pangkas/Tebang Butuh Padam
+            </div>
+            <div className="text-lg font-extrabold font-mono text-violet-800 dark:text-violet-200 tabular-nums mt-0.5">
+              {countPangkas}
+            </div>
+          </div>
+          <div className="col-span-2 sm:col-span-1 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 px-3 py-2.5">
             <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
               Pin Koordinat Aktif
             </div>
@@ -428,6 +445,10 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
                 { key: 'ALL', label: 'Semua' },
                 { key: 'USULAN PERLUASAN', label: 'Perluasan' },
                 { key: 'USULAN PERBAIKAN', label: 'Perbaikan' },
+                {
+                  key: 'PANGKAS/TEBANG BUTUH PADAM',
+                  label: 'Pangkas/Tebang Butuh Padam',
+                },
               ] as const
             ).map((tab) => (
               <button
@@ -464,6 +485,10 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
               <span className="w-2.5 h-2.5 rounded-full bg-[#ea580c] inline-block" />
               Perbaikan
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#7c3aed] inline-block" />
+              Pangkas/Tebang Butuh Padam
             </span>
           </div>
 
@@ -562,7 +587,9 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
                     <div className="space-y-1">
                       <span
                         className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          selectedItem.report.kategoriUsulan === 'USULAN PERBAIKAN'
+                          selectedItem.report.kategoriUsulan === 'PANGKAS/TEBANG BUTUH PADAM'
+                            ? 'bg-violet-100 text-violet-800'
+                            : selectedItem.report.kategoriUsulan === 'USULAN PERBAIKAN'
                             ? 'bg-orange-100 text-orange-800'
                             : 'bg-sky-100 text-sky-800'
                         }`}
@@ -690,6 +717,7 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
             {filteredItems.map(({ report, parsedCoord, googleMapsOpenUrl, googleMapsDirUrl }) => {
               const isSelected = selectedReportId === report.id;
               const isPerbaikan = report.kategoriUsulan === 'USULAN PERBAIKAN';
+              const isPangkas = report.kategoriUsulan === 'PANGKAS/TEBANG BUTUH PADAM';
 
               return (
                 <div
@@ -705,7 +733,9 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wide ${
-                            isPerbaikan
+                            isPangkas
+                              ? 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300'
+                              : isPerbaikan
                               ? 'bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300'
                               : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
                           }`}

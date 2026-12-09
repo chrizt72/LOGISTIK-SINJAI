@@ -244,11 +244,15 @@ export interface TrafoManagementRecord {
   createdAt: string;
 }
 
-export type UsulanUlpKategori = 'USULAN PERLUASAN' | 'USULAN PERBAIKAN';
+export type UsulanUlpKategori =
+  | 'USULAN PERLUASAN'
+  | 'USULAN PERBAIKAN'
+  | 'PANGKAS/TEBANG BUTUH PADAM';
 
 export const USULAN_ULP_KATEGORI_OPTIONS: UsulanUlpKategori[] = [
   'USULAN PERLUASAN',
   'USULAN PERBAIKAN',
+  'PANGKAS/TEBANG BUTUH PADAM',
 ];
 
 export interface UsulanUlpUploadedFile {

@@ -496,6 +496,16 @@ export default function App() {
   }, [usulanUlpReports]);
 
   useEffect(() => {
+    if (!isLoginPageOpen && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      const raf = window.requestAnimationFrame(() => {
+        window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [isLoginPageOpen, selectedModule, activeSection]);
+
+  useEffect(() => {
     if (isLoading || hasBackendServerRef.current) return;
     try {
       localStorage.setItem(
@@ -2210,6 +2220,9 @@ export default function App() {
         setActiveSection('usulan');
       } else {
         setActiveSection('master_gardu');
+      }
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
       }
       setIsLoginPageOpen(false);
     };

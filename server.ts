@@ -1292,8 +1292,17 @@ async function startServer() {
   app.post('/api/usulan/reports', (req, res) => {
     const payload = req.body || {};
     const rawKategori = String(payload.kategoriUsulan || '').trim().toUpperCase();
-    const kategoriUsulan: 'USULAN PERLUASAN' | 'USULAN PERBAIKAN' =
-      rawKategori === 'USULAN PERBAIKAN' ? 'USULAN PERBAIKAN' : 'USULAN PERLUASAN';
+    const kategoriUsulan:
+      | 'USULAN PERLUASAN'
+      | 'USULAN PERBAIKAN'
+      | 'PANGKAS/TEBANG BUTUH PADAM' =
+      rawKategori.includes('PANGKAS') ||
+      rawKategori.includes('TEBANG') ||
+      rawKategori.includes('BUTUH PADAM')
+        ? 'PANGKAS/TEBANG BUTUH PADAM'
+        : rawKategori === 'USULAN PERBAIKAN' || rawKategori.includes('PERBAIKAN')
+        ? 'USULAN PERBAIKAN'
+        : 'USULAN PERLUASAN';
     const judulUsulan = String(payload.judulUsulan || '').trim();
     const penyulang = String(payload.penyulang || '-').trim() || '-';
     const keypoint = String(payload.keypoint || '-').trim() || '-';

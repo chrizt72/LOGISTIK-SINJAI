@@ -153,7 +153,17 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
     () => reports.filter((r) => !isUsulanReportCompleted(r)),
     [reports]
   );
-  // Kolom 1: Dropdown Kategori Usulan (USULAN PERLUASAN / USULAN PERBAIKAN)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    const raf = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeSubTab]);
+
+  // Kolom 1: Dropdown Kategori Usulan (USULAN PERLUASAN / USULAN PERBAIKAN / PANGKAS/TEBANG BUTUH PADAM)
   const [kategoriUsulan, setKategoriUsulan] = useState<UsulanUlpKategori>('USULAN PERLUASAN');
   // Kolom 2: Judul Usulan
   const [judulUsulan, setJudulUsulan] = useState<string>('');
@@ -861,7 +871,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
           </h3>
         </div>
 
-        {/* KOLOM 1: DROPDOWN PILIHAN USULAN PERLUASAN DAN USULAN PERBAIKAN */}
+        {/* KOLOM 1: DROPDOWN PILIHAN KATEGORI USULAN */}
         <div className="space-y-1.5">
           <label
             htmlFor="usulan-kategori"
@@ -899,7 +909,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
             required
             value={judulUsulan}
             onChange={(e) => setJudulUsulan(e.target.value)}
-            placeholder="Contoh: Perluasan JTR Dusun Bonto / Perbaikan Tiang Miring Penyulang Sinjai"
+            placeholder="Contoh: Perluasan JTR Dusun Bonto / Perbaikan Tiang Miring / Pangkas Pohon Dekat JTM"
             className="w-full min-h-[46px] px-3.5 py-2.5 text-sm text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0b4f6c] focus:border-[#0b4f6c] placeholder:text-slate-400"
           />
         </div>
