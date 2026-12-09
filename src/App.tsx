@@ -125,6 +125,8 @@ import {
   saveStoredHvbEvidenRecords,
   getStoredUsulanUlpReports,
   saveStoredUsulanUlpReports,
+  mergeUsulanUlpReports,
+  isUsulanReportCompleted,
 } from './services/googleWorkspace';
 
 type ActiveModule = 'logistik' | 'yantek' | 'hvb' | 'usulan' | 'master_gardu';
@@ -456,8 +458,12 @@ export default function App() {
         saveStoredHvbEvidenRecords(data.hvbEvidenList);
       }
       if (Array.isArray(data.usulanUlpReports)) {
-        setUsulanUlpReports(data.usulanUlpReports);
-        saveStoredUsulanUlpReports(data.usulanUlpReports);
+        const mergedUsulan = mergeUsulanUlpReports(
+          data.usulanUlpReports,
+          getStoredUsulanUlpReports()
+        );
+        setUsulanUlpReports(mergedUsulan);
+        saveStoredUsulanUlpReports(mergedUsulan);
       }
       if (Array.isArray(data.yantekSegments) && data.yantekSegments.length > 0) {
         setYantekSegments(data.yantekSegments);
@@ -739,7 +745,10 @@ export default function App() {
         );
       }
 
-      const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}`;
+      const completedUsulanCount = usulanUlpReports.filter((r) =>
+        isUsulanReportCompleted(r)
+      ).length;
+      const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}:${completedUsulanCount}`;
       if (lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
         lastSyncedUsulanTokenKeyRef.current = usulanKey;
         syncUsulanReportsToAllTeknikSheets(accessToken, usulanUlpReports).catch(() => {

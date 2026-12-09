@@ -4804,12 +4804,68 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           }
         );
 
-        const existingSheetUsulanRows: string[][] = [];
-        const seenUsulanRowKeys = new Set<string>();
+        const mergedUsulanRows: string[][] = [];
+        const rowIndexByKey = new Map<string, number>();
         const makeUsulanTsKey = (r: string[]) =>
-          [r[0], r[2], r[3], r[10]].map(normalizeSheetKeyCell).join('|');
+          [r[0], r[2], r[3], r[10]].map((c) => {
+            const k = normalizeSheetKeyCell(c);
+            return k === '-' ? '' : k;
+          }).join('|');
         const makeUsulanContentKey = (r: string[]) =>
-          [r[1], r[2], r[3], r[8], r[10]].map(normalizeSheetKeyCell).join('|');
+          [r[1], r[2], r[3], r[8], r[10]].map((c) => {
+            const k = normalizeSheetKeyCell(c);
+            return k === '-' ? '' : k;
+          }).join('|');
+
+        const registerUsulanRow = (row: string[], source: 'sheet' | 'app') => {
+          const tsKey = makeUsulanTsKey(row);
+          const contentKey = makeUsulanContentKey(row);
+          const existingIdx =
+            (tsKey ? rowIndexByKey.get(tsKey) : undefined) ??
+            (contentKey ? rowIndexByKey.get(contentKey) : undefined);
+
+          if (existingIdx !== undefined) {
+            if (source === 'app') {
+              const prevRow = mergedUsulanRows[existingIdx];
+              const prevStatus = String(prevRow[11] || '').trim().toUpperCase();
+              const nextStatus = String(row[11] || '').trim().toUpperCase();
+              const resolvedStatus =
+                nextStatus === 'SELESAI' || prevStatus === 'SELESAI'
+                  ? 'SELESAI'
+                  : row[11] || prevRow[11] || 'TERKIRIM';
+
+              const pickCell = (appCell: string, sheetCell: string) => {
+                const a = String(appCell || '').trim();
+                const s = String(sheetCell || '').trim();
+                if (a && a !== '-') return a;
+                return s || '-';
+              };
+
+              mergedUsulanRows[existingIdx] = [
+                pickCell(prevRow[0], row[0]),
+                pickCell(prevRow[1], row[1]),
+                pickCell(row[2], prevRow[2]),
+                pickCell(row[3], prevRow[3]),
+                pickCell(row[4], prevRow[4]),
+                pickCell(row[5], prevRow[5]),
+                pickCell(row[6], prevRow[6]),
+                pickCell(row[7], prevRow[7]),
+                pickCell(row[8], prevRow[8]),
+                pickCell(row[9], prevRow[9]),
+                pickCell(row[10], prevRow[10]),
+                resolvedStatus,
+              ];
+            }
+            if (tsKey) rowIndexByKey.set(tsKey, existingIdx);
+            if (contentKey) rowIndexByKey.set(contentKey, existingIdx);
+            return;
+          }
+
+          const newIdx = mergedUsulanRows.length;
+          mergedUsulanRows.push(row);
+          if (tsKey) rowIndexByKey.set(tsKey, newIdx);
+          if (contentKey) rowIndexByKey.set(contentKey, newIdx);
+        };
 
         if (usulanReadRes.ok) {
           const usulanData = await usulanReadRes.json().catch(() => ({}));
@@ -4817,27 +4873,13 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           const parsedExisting = parseRawUsulanSheetRows(rawVals);
 
           for (const item of parsedExisting) {
-            const normalizedRow = item.row;
-            const tsKey = makeUsulanTsKey(normalizedRow);
-            const contentKey = makeUsulanContentKey(normalizedRow);
-            if (!seenUsulanRowKeys.has(tsKey) && !seenUsulanRowKeys.has(contentKey)) {
-              seenUsulanRowKeys.add(tsKey);
-              seenUsulanRowKeys.add(contentKey);
-              existingSheetUsulanRows.push(normalizedRow);
-            }
+            registerUsulanRow(item.row, 'sheet');
           }
         }
 
         const appUsulanRows = orderedUsulanReports.map((r) => usulanReportToSheetRow(r));
-        const mergedUsulanRows: string[][] = [...existingSheetUsulanRows];
         for (const appRow of appUsulanRows) {
-          const tsKey = makeUsulanTsKey(appRow);
-          const contentKey = makeUsulanContentKey(appRow);
-          if (!seenUsulanRowKeys.has(tsKey) && !seenUsulanRowKeys.has(contentKey)) {
-            seenUsulanRowKeys.add(tsKey);
-            seenUsulanRowKeys.add(contentKey);
-            mergedUsulanRows.push(appRow);
-          }
+          registerUsulanRow(appRow, 'app');
         }
 
         await writeTableToSheetWithGridRetry(
@@ -4855,7 +4897,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           tabMeta,
           USULAN_SHEET_HEADERS.length,
           mergedUsulanRows.length,
-          [165, 130, 175, 290, 160, 140, 220, 300, 190, 320, 180, 125]
+          [165, 130, 175, 290, 160, 140, 220, 300, 190, 320, 180, 145]
         );
       }
     }
@@ -5322,7 +5364,12 @@ export async function syncUsulanReportsToAllTeknikSheets(
   return runSync;
 }
 
-function buildUsulanDedupKeys(report: Pick<
+function normalizeUsulanDedupCell(val: unknown): string {
+  const k = normalizeSheetKeyCell(val);
+  return k === '-' ? '' : k;
+}
+
+export function buildUsulanDedupKeys(report: Pick<
   UsulanUlpReport,
   'timestampInput' | 'tanggalUsulan' | 'kategoriUsulan' | 'judulUsulan' | 'koordinatUsulan' | 'namaPenginput'
 >): { tsKey: string; contentKey: string } {
@@ -5332,7 +5379,7 @@ function buildUsulanDedupKeys(report: Pick<
     report.judulUsulan,
     report.namaPenginput,
   ]
-    .map(normalizeSheetKeyCell)
+    .map(normalizeUsulanDedupCell)
     .join('|');
   const contentKey = [
     report.tanggalUsulan,
@@ -5341,30 +5388,62 @@ function buildUsulanDedupKeys(report: Pick<
     report.koordinatUsulan,
     report.namaPenginput,
   ]
-    .map(normalizeSheetKeyCell)
+    .map(normalizeUsulanDedupCell)
     .join('|');
   return { tsKey, contentKey };
+}
+
+export function isUsulanReportCompleted(report: Pick<UsulanUlpReport, 'statusUsulan'>): boolean {
+  return String(report?.statusUsulan || '').trim().toUpperCase() === 'SELESAI';
 }
 
 export function mergeUsulanUlpReports(
   primaryReports: UsulanUlpReport[],
   incomingReports: UsulanUlpReport[]
 ): UsulanUlpReport[] {
-  const seenKeys = new Set<string>();
-  const seenIds = new Set<string>();
+  const indexByKey = new Map<string, number>();
+  const indexById = new Map<string, number>();
   const merged: UsulanUlpReport[] = [];
 
   for (const item of [...primaryReports, ...incomingReports]) {
     if (!item) continue;
     const id = String(item.id || '').trim();
     const { tsKey, contentKey } = buildUsulanDedupKeys(item);
-    if ((id && seenIds.has(id)) || seenKeys.has(tsKey) || seenKeys.has(contentKey)) {
+    const existingIdx =
+      (id ? indexById.get(id) : undefined) ??
+      indexByKey.get(tsKey) ??
+      indexByKey.get(contentKey);
+
+    if (existingIdx !== undefined) {
+      const existing = merged[existingIdx];
+      const existingDone = isUsulanReportCompleted(existing);
+      const incomingDone = isUsulanReportCompleted(item);
+      merged[existingIdx] = {
+        ...existing,
+        segment: existing.segment || item.segment,
+        penyulang: existing.penyulang || item.penyulang,
+        keypoint: existing.keypoint || item.keypoint,
+        driveFolderUrl: existing.driveFolderUrl || item.driveFolderUrl,
+        fotoLinks:
+          existing.fotoLinks && existing.fotoLinks.length > 0
+            ? existing.fotoLinks
+            : item.fotoLinks,
+        statusUsulan:
+          existingDone || incomingDone
+            ? 'SELESAI'
+            : existing.statusUsulan || item.statusUsulan || 'TERKIRIM',
+      };
+      if (id) indexById.set(id, existingIdx);
+      indexByKey.set(tsKey, existingIdx);
+      indexByKey.set(contentKey, existingIdx);
       continue;
     }
-    if (id) seenIds.add(id);
-    seenKeys.add(tsKey);
-    seenKeys.add(contentKey);
+
+    const idx = merged.length;
     merged.push(item);
+    if (id) indexById.set(id, idx);
+    indexByKey.set(tsKey, idx);
+    indexByKey.set(contentKey, idx);
   }
 
   return merged.sort((a, b) => {

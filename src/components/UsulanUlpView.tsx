@@ -35,6 +35,8 @@ import {
   fetchUsulanReportsFromTeknikSheet,
   mergeUsulanUlpReports,
   saveStoredUsulanUlpReports,
+  buildUsulanDedupKeys,
+  isUsulanReportCompleted,
   USULAN_SHEET_GID,
 } from '../services/googleWorkspace';
 import { buildGoogleMapsOpenUrl } from '../utils/routeDistance';
@@ -146,6 +148,11 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
   useEffect(() => {
     reportsRef.current = reports;
   }, [reports]);
+
+  const activeReports = useMemo(
+    () => reports.filter((r) => !isUsulanReportCompleted(r)),
+    [reports]
+  );
   // Kolom 1: Dropdown Kategori Usulan (USULAN PERLUASAN / USULAN PERBAIKAN)
   const [kategoriUsulan, setKategoriUsulan] = useState<UsulanUlpKategori>('USULAN PERLUASAN');
   // Kolom 2: Judul Usulan
@@ -681,6 +688,74 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
     }
   };
 
+  const handleCompleteUsulanReport = async (targetReport: UsulanUlpReport) => {
+    setSheetSyncError(null);
+    const targetKeys = buildUsulanDedupKeys(targetReport);
+    let foundInList = false;
+
+    const updatedAllReports = reportsRef.current.map((item) => {
+      const itemKeys = buildUsulanDedupKeys(item);
+      const isMatch =
+        item.id === targetReport.id ||
+        (targetKeys.tsKey && itemKeys.tsKey === targetKeys.tsKey) ||
+        (targetKeys.contentKey && itemKeys.contentKey === targetKeys.contentKey);
+      if (isMatch) {
+        foundInList = true;
+        return { ...item, statusUsulan: 'SELESAI' };
+      }
+      return item;
+    });
+
+    if (!foundInList) {
+      updatedAllReports.unshift({ ...targetReport, statusUsulan: 'SELESAI' });
+    }
+
+    try {
+      await fetch(`/api/usulan/reports/${encodeURIComponent(targetReport.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ statusUsulan: 'SELESAI' }),
+      });
+    } catch {
+      // Static Netlify hosting fallback: keep local state & localStorage updated
+    }
+
+    saveStoredUsulanUlpReports(updatedAllReports);
+    onReportsSynced?.(updatedAllReports);
+
+    try {
+      const token = await resolveActiveGoogleToken();
+      if (!token) {
+        setSheetSyncError(
+          'Usulan telah ditandai SELESAI di aplikasi dan dihilangkan dari daftar, namun sesi Google belum aktif untuk memperbarui Sheet USULAN. Silakan klik "Sinkronkan Sheet" setelah login Google.'
+        );
+        onTriggerSound?.('commit');
+        return;
+      }
+
+      const syncRes = await syncUsulanReportsToAllTeknikSheets(token, updatedAllReports);
+      if (syncRes.primaryMeta?.spreadsheetId) {
+        setSheetUrlState(
+          `https://docs.google.com/spreadsheets/d/${syncRes.primaryMeta.spreadsheetId}/edit#gid=${USULAN_SHEET_GID}`
+        );
+      }
+      const now = new Date();
+      setLastSyncedLabel(
+        `${now.toLocaleDateString('id-ID')} ${now.toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}`
+      );
+      onTriggerSound?.('commit');
+    } catch (err: any) {
+      setSheetSyncError(
+        err?.message ||
+          'Usulan sudah dihilangkan dari aplikasi, tetapi gagal memperbarui status SELESAI di Sheet USULAN. Klik "Sinkronkan Sheet" untuk mencoba lagi.'
+      );
+      onTriggerSound?.('error');
+    }
+  };
+
   useEffect(() => {
     if (hasAutoSyncedRef.current || !accessToken || needsAuth) return;
     hasAutoSyncedRef.current = true;
@@ -725,7 +800,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
                   : 'bg-sky-100 dark:bg-sky-900/60 text-[#083d54] dark:text-cyan-200'
               }`}
             >
-              {reports.length}
+              {activeReports.length}
             </span>
           </button>
         </div>
@@ -733,12 +808,13 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
 
       {activeSubTab === 'maps' ? (
         <UsulanMapsSection
-          reports={reports}
+          reports={activeReports}
           isSyncingFromSheet={isSyncingFromSheet}
           sheetUrl={sheetUrlState}
           lastSyncedLabel={lastSyncedLabel}
           syncError={sheetSyncError}
           onSyncFromSheet={() => handleSyncIncomingFromSheet(true)}
+          onCompleteReport={handleCompleteUsulanReport}
           onDeleteReport={onDeleteReport}
           onTriggerSound={onTriggerSound}
         />
@@ -1196,7 +1272,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
         </div>
       </form>
 
-          {reports.length > 0 && (
+          {activeReports.length > 0 && (
             <button
               type="button"
               onClick={() => setActiveSubTab('maps')}
@@ -1208,7 +1284,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                    Lihat {reports.length} Usulan Masuk di Google Maps
+                    Lihat {activeReports.length} Usulan Masuk di Google Maps
                   </div>
                   <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
                     Buka peta sebaran dan navigasi langsung ke setiap titik usulan

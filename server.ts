@@ -1366,6 +1366,28 @@ async function startServer() {
     });
   });
 
+  app.patch('/api/usulan/reports/:id', (req, res) => {
+    const { id } = req.params;
+    const nextStatus = String(req.body?.statusUsulan || 'SELESAI').trim().toUpperCase() || 'SELESAI';
+    if (!Array.isArray(warehouseState.usulanUlpReports)) {
+      warehouseState.usulanUlpReports = [];
+    }
+    let updatedReport: UsulanUlpReport | null = null;
+    warehouseState.usulanUlpReports = warehouseState.usulanUlpReports.map((r) => {
+      if (r.id === id) {
+        updatedReport = { ...r, statusUsulan: nextStatus };
+        return updatedReport;
+      }
+      return r;
+    });
+    saveState(warehouseState);
+    res.json({
+      success: true,
+      report: updatedReport,
+      reports: warehouseState.usulanUlpReports,
+    });
+  });
+
   app.delete('/api/usulan/reports/:id', (req, res) => {
     const { id } = req.params;
     if (!Array.isArray(warehouseState.usulanUlpReports)) {
