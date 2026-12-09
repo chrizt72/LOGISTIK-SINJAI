@@ -18,6 +18,7 @@ import {
   formatKmsDistance,
   SegmentRouteComparison,
 } from '../utils/routeDistance';
+import { useGoogleMapsApiKey } from '../utils/mapsConfig';
 
 export interface SegmentRouteMeasurementResult extends SegmentRouteComparison {
   distanceMeters: number;
@@ -42,8 +43,6 @@ const DEFAULT_SINJAI_CENTER: google.maps.LatLngLiteral = {
   lat: -5.1245,
   lng: 120.2536,
 };
-
-const MAPS_API_KEY = String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
 function isQuotaOrRateLimitError(err: unknown): boolean {
   const text =
@@ -272,6 +271,7 @@ export const SegmentRouteMeasureCard: React.FC<SegmentRouteMeasureCardProps> = (
   accentColor = 'sky',
   onMeasured,
 }) => {
+  const mapsApiKey = useGoogleMapsApiKey();
   const [debouncedAwal, setDebouncedAwal] = useState(koordinatAwal);
   const [debouncedAkhir, setDebouncedAkhir] = useState(koordinatAkhir);
   const [isLoadingRoute, setIsLoadingRoute] = useState(false);
@@ -363,7 +363,7 @@ export const SegmentRouteMeasureCard: React.FC<SegmentRouteMeasureCardProps> = (
           </div>
         </div>
 
-        {hasBothValidCoords && MAPS_API_KEY && (
+        {hasBothValidCoords && mapsApiKey && (
           <button
             type="button"
             disabled={isLoadingRoute}
@@ -380,7 +380,7 @@ export const SegmentRouteMeasureCard: React.FC<SegmentRouteMeasureCardProps> = (
         )}
       </div>
 
-      {!MAPS_API_KEY ? (
+      {!mapsApiKey ? (
         <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>

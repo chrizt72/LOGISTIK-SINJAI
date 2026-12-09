@@ -635,10 +635,29 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
       if (res.sheetUrl) {
         setSheetUrlState(res.sheetUrl);
       }
+      const merged =
+        res.reports.length > 0
+          ? mergeUsulanUlpReports(reportsRef.current, res.reports)
+          : reportsRef.current;
       if (res.reports.length > 0) {
-        const merged = mergeUsulanUlpReports(reportsRef.current, res.reports);
         saveStoredUsulanUlpReports(merged);
         onReportsSynced?.(merged);
+      }
+      if (interactive) {
+        try {
+          const syncRes = await syncUsulanReportsToAllTeknikSheets(
+            token,
+            merged,
+            res.spreadsheetId
+          );
+          if (syncRes.primaryMeta?.spreadsheetId) {
+            setSheetUrlState(
+              `https://docs.google.com/spreadsheets/d/${syncRes.primaryMeta.spreadsheetId}/edit#gid=${USULAN_SHEET_GID}`
+            );
+          }
+        } catch {
+          // Keep fetched read data even if format write fails
+        }
       }
       const now = new Date();
       setLastSyncedLabel(

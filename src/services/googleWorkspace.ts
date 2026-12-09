@@ -28,7 +28,7 @@ import {
   formatPemeliharaanKms,
   getRealisasiPemeliharaanDetails,
 } from '../utils/pemeliharaanCalculation';
-import { formatKmsDistance } from '../utils/routeDistance';
+import { formatKmsDistance, buildGoogleMapsOpenUrl } from '../utils/routeDistance';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -2669,6 +2669,7 @@ export const USULAN_SHEET_HEADERS = [
   'SEGMENT',
   'LINK FOTO USULAN',
   'KOORDINAT USULAN',
+  'LINK GOOGLE MAPS',
   'NAMA PENGINPUT',
   'STATUS USULAN',
 ];
@@ -2789,6 +2790,12 @@ export function usulanReportToSheetRow(report: UsulanUlpReport): string[] {
       ? photoUrls.join('\n')
       : String(report.driveFolderUrl || '').trim() || '-';
 
+  const fallbackQuery = [report.judulUsulan, report.segment, report.penyulang, 'Sinjai']
+    .filter((v) => v && v !== '-')
+    .join(' ');
+  const googleMapsLink =
+    buildGoogleMapsOpenUrl(report.koordinatUsulan, fallbackQuery) || '-';
+
   return [
     formatSheetTextDateCell(report.timestampInput, true),
     formatSheetTextDateCell(report.tanggalUsulan, false),
@@ -2799,9 +2806,174 @@ export function usulanReportToSheetRow(report: UsulanUlpReport): string[] {
     report.segment || '-',
     photoCellValue,
     report.koordinatUsulan || '-',
+    googleMapsLink,
     report.namaPenginput || '-',
     report.statusUsulan || 'TERKIRIM',
   ];
+}
+
+interface UsulanNormalizedRowParts {
+  row: string[];
+  timestampInput: string;
+  tanggalUsulan: string;
+  kategoriUsulan: UsulanUlpReport['kategoriUsulan'];
+  judulUsulan: string;
+  penyulang: string;
+  keypoint: string;
+  segment: string;
+  photoCell: string;
+  koordinatUsulan: string;
+  googleMapsLink: string;
+  namaPenginput: string;
+  statusUsulan: string;
+}
+
+function parseRawUsulanSheetRows(rawVals: string[][]): UsulanNormalizedRowParts[] {
+  if (!Array.isArray(rawVals) || rawVals.length === 0) return [];
+
+  const firstRow = rawVals[0] || [];
+  const upperHeaders = firstRow.map((cell) => String(cell || '').trim().toUpperCase());
+  const firstIsHeader =
+    upperHeaders.some((h) => h.includes('WAKTU') || h.includes('TIMESTAMP')) ||
+    upperHeaders.some((h) => h.includes('TANGGAL')) ||
+    upperHeaders.some((h) => h.includes('JUDUL')) ||
+    upperHeaders.some((h) => h.includes('KATEGORI'));
+
+  const findCol = (pred: (h: string) => boolean): number =>
+    firstIsHeader ? upperHeaders.findIndex(pred) : -1;
+
+  const hasSegmentCols =
+    upperHeaders.some((h) => h === 'PENYULANG' || h.includes('PENYULANG')) ||
+    upperHeaders.some((h) => h === 'SEGMENT' || h.includes('SEGMENT'));
+  const hasMapsCol = upperHeaders.some(
+    (h) => h.includes('GOOGLE MAPS') || h === 'LINK MAPS' || h === 'MAPS'
+  );
+
+  const idxWaktu = (() => {
+    const idx = findCol((h) => h.includes('WAKTU') || h.includes('TIMESTAMP'));
+    return idx >= 0 ? idx : 0;
+  })();
+  const idxTanggal = (() => {
+    const idx = findCol((h) => h.includes('TANGGAL'));
+    return idx >= 0 ? idx : 1;
+  })();
+  const idxKategori = (() => {
+    const idx = findCol((h) => h.includes('KATEGORI') || h.includes('JENIS'));
+    return idx >= 0 ? idx : 2;
+  })();
+  const idxJudul = (() => {
+    const idx = findCol((h) => h.includes('JUDUL'));
+    return idx >= 0 ? idx : 3;
+  })();
+  const idxPenyulang = findCol((h) => h.includes('PENYULANG'));
+  const idxKeypoint = findCol((h) => h.includes('KEYPOINT'));
+  const idxSegment = findCol((h) => h.includes('SEGMENT'));
+  const idxFoto = (() => {
+    const idx = findCol((h) => h.includes('FOTO'));
+    if (idx >= 0) return idx;
+    return hasSegmentCols ? 7 : 4;
+  })();
+  const idxKoordinat = (() => {
+    const idx = findCol((h) => h.includes('KOORDINAT'));
+    if (idx >= 0) return idx;
+    return hasSegmentCols ? 8 : 5;
+  })();
+  const idxMaps = findCol((h) => h.includes('GOOGLE MAPS') || h === 'LINK MAPS' || h === 'MAPS');
+  const idxPenginput = (() => {
+    const idx = findCol((h) => h.includes('PENGINPUT') || h.includes('PETUGAS') || h === 'NAMA');
+    if (idx >= 0) return idx;
+    if (hasMapsCol) return 10;
+    return hasSegmentCols ? 9 : 6;
+  })();
+  const idxStatus = (() => {
+    const idx = findCol((h) => h.includes('STATUS'));
+    if (idx >= 0) return idx;
+    if (hasMapsCol) return 11;
+    return hasSegmentCols ? 10 : 7;
+  })();
+
+  const results: UsulanNormalizedRowParts[] = [];
+
+  for (let i = 0; i < rawVals.length; i++) {
+    const row = rawVals[i] || [];
+    const colA = String(row[0] || '').trim().toUpperCase();
+    const colB = String(row[1] || '').trim().toUpperCase();
+    const colC = String(row[idxKategori] || '').trim();
+    const colD = String(row[idxJudul] || '').trim();
+
+    if (
+      colA === 'WAKTU INPUT' ||
+      colA === 'WAKTU LAPORAN' ||
+      colA === 'TIMESTAMP' ||
+      colB === 'TANGGAL USULAN' ||
+      colB === 'TANGGAL' ||
+      (!colC && !colD)
+    ) {
+      continue;
+    }
+
+    const timestampInput = formatSheetTextDateCell(row[idxWaktu], true);
+    const tanggalUsulan = formatSheetTextDateCell(row[idxTanggal], false);
+    const kategoriRaw = String(row[idxKategori] || '').trim().toUpperCase();
+    const kategoriUsulan: UsulanUlpReport['kategoriUsulan'] = kategoriRaw.includes('PERBAIKAN')
+      ? 'USULAN PERBAIKAN'
+      : 'USULAN PERLUASAN';
+    const judulUsulan = String(row[idxJudul] ?? '').trim();
+    const penyulang = idxPenyulang >= 0 ? String(row[idxPenyulang] || '-').trim() || '-' : '-';
+    const keypoint = idxKeypoint >= 0 ? String(row[idxKeypoint] || '-').trim() || '-' : '-';
+    const segment = idxSegment >= 0 ? String(row[idxSegment] || '-').trim() || '-' : '-';
+    const photoCell = String(row[idxFoto] ?? '').trim() || '-';
+    const koordinatUsulan = String(row[idxKoordinat] ?? '').trim() || '-';
+
+    const existingMapsRaw = idxMaps >= 0 ? String(row[idxMaps] ?? '').trim() : '';
+    const fallbackQuery = [
+      judulUsulan,
+      segment !== '-' ? segment : '',
+      penyulang !== '-' ? penyulang : '',
+      'Sinjai',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const googleMapsLink =
+      existingMapsRaw && existingMapsRaw !== '-'
+        ? existingMapsRaw
+        : buildGoogleMapsOpenUrl(koordinatUsulan === '-' ? '' : koordinatUsulan, fallbackQuery) ||
+          '-';
+
+    const namaPenginput = String(row[idxPenginput] ?? '').trim() || '-';
+    const statusUsulan = String(row[idxStatus] ?? '').trim() || 'TERKIRIM';
+
+    results.push({
+      row: [
+        timestampInput,
+        tanggalUsulan,
+        kategoriUsulan,
+        judulUsulan || '-',
+        penyulang,
+        keypoint,
+        segment,
+        photoCell,
+        koordinatUsulan,
+        googleMapsLink,
+        namaPenginput,
+        statusUsulan,
+      ],
+      timestampInput,
+      tanggalUsulan,
+      kategoriUsulan,
+      judulUsulan,
+      penyulang,
+      keypoint,
+      segment,
+      photoCell,
+      koordinatUsulan,
+      googleMapsLink,
+      namaPenginput,
+      statusUsulan,
+    });
+  }
+
+  return results;
 }
 
 // ============================================================================
@@ -4635,64 +4807,17 @@ export async function ensureAndFormatTeknikSinjaiSheets(
         const existingSheetUsulanRows: string[][] = [];
         const seenUsulanRowKeys = new Set<string>();
         const makeUsulanTsKey = (r: string[]) =>
-          [r[0], r[2], r[3], r[9]].map(normalizeSheetKeyCell).join('|');
+          [r[0], r[2], r[3], r[10]].map(normalizeSheetKeyCell).join('|');
         const makeUsulanContentKey = (r: string[]) =>
-          [r[1], r[2], r[3], r[8], r[9]].map(normalizeSheetKeyCell).join('|');
+          [r[1], r[2], r[3], r[8], r[10]].map(normalizeSheetKeyCell).join('|');
 
         if (usulanReadRes.ok) {
           const usulanData = await usulanReadRes.json().catch(() => ({}));
           const rawVals: string[][] = Array.isArray(usulanData.values) ? usulanData.values : [];
+          const parsedExisting = parseRawUsulanSheetRows(rawVals);
 
-          const firstRow = rawVals[0] || [];
-          const hasSegmentSchema =
-            String(firstRow[4] || '').trim().toUpperCase() === 'PENYULANG' ||
-            String(firstRow[6] || '').trim().toUpperCase() === 'SEGMENT';
-
-          for (let i = 0; i < rawVals.length; i++) {
-            const row = rawVals[i] || [];
-            const colA = String(row[0] || '').trim().toUpperCase();
-            const colB = String(row[1] || '').trim().toUpperCase();
-            const colC = String(row[2] || '').trim();
-            const colD = String(row[3] || '').trim();
-            if (
-              colA === 'WAKTU INPUT' ||
-              colA === 'WAKTU LAPORAN' ||
-              colA === 'TIMESTAMP' ||
-              colB === 'TANGGAL USULAN' ||
-              colB === 'TANGGAL' ||
-              (!colC && !colD)
-            ) {
-              continue;
-            }
-
-            const normalizedRow: string[] = hasSegmentSchema
-              ? [
-                  formatSheetTextDateCell(row[0], true),
-                  formatSheetTextDateCell(row[1], false),
-                  String(row[2] ?? ''),
-                  String(row[3] ?? ''),
-                  String(row[4] || '-'),
-                  String(row[5] || '-'),
-                  String(row[6] || '-'),
-                  String(row[7] ?? ''),
-                  String(row[8] ?? ''),
-                  String(row[9] ?? ''),
-                  String(row[10] || 'TERKIRIM'),
-                ]
-              : [
-                  formatSheetTextDateCell(row[0], true),
-                  formatSheetTextDateCell(row[1], false),
-                  String(row[2] ?? ''),
-                  String(row[3] ?? ''),
-                  '-',
-                  '-',
-                  '-',
-                  String(row[4] ?? ''),
-                  String(row[5] ?? ''),
-                  String(row[6] ?? ''),
-                  String(row[7] || 'TERKIRIM'),
-                ];
-
+          for (const item of parsedExisting) {
+            const normalizedRow = item.row;
             const tsKey = makeUsulanTsKey(normalizedRow);
             const contentKey = makeUsulanContentKey(normalizedRow);
             if (!seenUsulanRowKeys.has(tsKey) && !seenUsulanRowKeys.has(contentKey)) {
@@ -4730,7 +4855,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           tabMeta,
           USULAN_SHEET_HEADERS.length,
           mergedUsulanRows.length,
-          [165, 130, 175, 290, 160, 140, 220, 320, 190, 180, 125]
+          [165, 130, 175, 290, 160, 140, 220, 300, 190, 320, 180, 125]
         );
       }
     }
@@ -5372,71 +5497,32 @@ export async function fetchUsulanReportsFromTeknikSheet(
     };
   }
 
-  const firstRow = rawVals[0] || [];
-  const hasSegmentSchema =
-    String(firstRow[4] || '').trim().toUpperCase() === 'PENYULANG' ||
-    String(firstRow[6] || '').trim().toUpperCase() === 'SEGMENT';
-
+  const parsedItems = parseRawUsulanSheetRows(rawVals);
   const parsedReports: UsulanUlpReport[] = [];
 
-  for (let i = 0; i < rawVals.length; i++) {
-    const row = rawVals[i] || [];
-    const colA = String(row[0] || '').trim().toUpperCase();
-    const colB = String(row[1] || '').trim().toUpperCase();
-    const colC = String(row[2] || '').trim();
-    const colD = String(row[3] || '').trim();
+  for (let i = 0; i < parsedItems.length; i++) {
+    const item = parsedItems[i];
+    const timestampInput = item.timestampInput.replace(/^'+/, '').trim();
+    const tanggalUsulan = item.tanggalUsulan.replace(/^'+/, '').trim();
+    if (!item.judulUsulan) continue;
 
-    if (
-      colA === 'WAKTU INPUT' ||
-      colA === 'WAKTU LAPORAN' ||
-      colA === 'TIMESTAMP' ||
-      colB === 'TANGGAL USULAN' ||
-      colB === 'TANGGAL' ||
-      (!colC && !colD)
-    ) {
-      continue;
-    }
+    const { fotoLinks, driveFolderUrl } = parseUsulanPhotoLinksFromCell(item.photoCell);
+    const seed = `${timestampInput}|${tanggalUsulan}|${item.kategoriUsulan}|${item.judulUsulan}|${item.koordinatUsulan}|${item.namaPenginput}`;
 
-    const timestampInput = formatSheetTextDateCell(row[0], true).replace(/^'+/, '').trim();
-    const tanggalUsulan = formatSheetTextDateCell(row[1], false).replace(/^'+/, '').trim();
-    const kategoriRaw = String(row[2] || '').trim().toUpperCase();
-    const kategoriUsulan: UsulanUlpReport['kategoriUsulan'] = kategoriRaw.includes('PERBAIKAN')
-      ? 'USULAN PERBAIKAN'
-      : 'USULAN PERLUASAN';
-    const judulUsulan = String(row[3] || '').trim();
-    if (!judulUsulan) continue;
-
-    const penyulang = hasSegmentSchema ? String(row[4] || '').trim() : '';
-    const keypoint = hasSegmentSchema ? String(row[5] || '').trim() : '';
-    const segment = hasSegmentSchema ? String(row[6] || '').trim() : '';
-    const photoCell = hasSegmentSchema ? String(row[7] || '') : String(row[4] || '');
-    const koordinatUsulan = hasSegmentSchema
-      ? String(row[8] || '').trim()
-      : String(row[5] || '').trim();
-    const namaPenginput = hasSegmentSchema
-      ? String(row[9] || '').trim()
-      : String(row[6] || '').trim();
-    const statusUsulan = hasSegmentSchema
-      ? String(row[10] || '').trim() || 'TERKIRIM'
-      : String(row[7] || '').trim() || 'TERKIRIM';
-
-    const { fotoLinks, driveFolderUrl } = parseUsulanPhotoLinksFromCell(photoCell);
-
-    const seed = `${timestampInput}|${tanggalUsulan}|${kategoriUsulan}|${judulUsulan}|${koordinatUsulan}|${namaPenginput}`;
     parsedReports.push({
       id: buildDeterministicUsulanSheetId(seed, i + 1),
       timestampInput: timestampInput || tanggalUsulan,
       tanggalUsulan: tanggalUsulan || timestampInput.slice(0, 10),
-      kategoriUsulan,
-      judulUsulan,
-      penyulang: penyulang && penyulang !== '-' ? penyulang : undefined,
-      keypoint: keypoint && keypoint !== '-' ? keypoint : undefined,
-      segment: segment && segment !== '-' ? segment : undefined,
-      koordinatUsulan: koordinatUsulan === '-' ? '' : koordinatUsulan,
-      namaPenginput: namaPenginput === '-' ? '' : namaPenginput,
+      kategoriUsulan: item.kategoriUsulan,
+      judulUsulan: item.judulUsulan,
+      penyulang: item.penyulang && item.penyulang !== '-' ? item.penyulang : undefined,
+      keypoint: item.keypoint && item.keypoint !== '-' ? item.keypoint : undefined,
+      segment: item.segment && item.segment !== '-' ? item.segment : undefined,
+      koordinatUsulan: item.koordinatUsulan === '-' ? '' : item.koordinatUsulan,
+      namaPenginput: item.namaPenginput === '-' ? '' : item.namaPenginput,
       driveFolderUrl,
       fotoLinks,
-      statusUsulan,
+      statusUsulan: item.statusUsulan,
     });
   }
 
@@ -5636,7 +5722,7 @@ export async function createNewTeknikSinjaiGoogleSheet(
     {
       syncYantek: true,
       syncHvb: true,
-      syncUsulan: Boolean(usulanReports && usulanReports.length > 0),
+      syncUsulan: true,
       initDb: true,
       hvbEvidenRecords,
       usulanReports,

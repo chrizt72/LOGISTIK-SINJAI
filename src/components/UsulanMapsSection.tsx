@@ -36,8 +36,7 @@ import {
   buildGoogleMapsDirectionsUrl,
   ParsedLatLng,
 } from '../utils/routeDistance';
-
-const MAPS_API_KEY = String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+import { useGoogleMapsApiKey } from '../utils/mapsConfig';
 
 const DEFAULT_SINJAI_CENTER: google.maps.LatLngLiteral = {
   lat: -5.1245,
@@ -192,6 +191,7 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
   const [deleteConfirmReport, setDeleteConfirmReport] = useState<UsulanUlpReport | null>(null);
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
 
+  const mapsApiKey = useGoogleMapsApiKey();
   const markerRegistryRef = useRef<Record<string, google.maps.marker.AdvancedMarkerElement>>({});
   const mapCardRef = useRef<HTMLDivElement>(null);
 
@@ -457,7 +457,7 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
             </span>
           </div>
 
-          {plottedPoints.length > 0 && MAPS_API_KEY && (
+          {plottedPoints.length > 0 && mapsApiKey && (
             <button
               type="button"
               onClick={() => {
@@ -473,7 +473,7 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
           )}
         </div>
 
-        {!MAPS_API_KEY ? (
+        {!mapsApiKey ? (
           <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>
@@ -771,7 +771,7 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
                       </a>
                     )}
 
-                    {parsedCoord && MAPS_API_KEY && (
+                    {parsedCoord && mapsApiKey && (
                       <button
                         type="button"
                         onClick={() => handleFocusOnMap(report.id, parsedCoord)}
@@ -892,6 +892,7 @@ export const UsulanCoordinatePickerMap: React.FC<UsulanCoordinatePickerMapProps>
   koordinatValue,
   onPickCoordinate,
 }) => {
+  const mapsApiKey = useGoogleMapsApiKey();
   const parsed = useMemo(() => extractLatLngFromText(koordinatValue), [koordinatValue]);
 
   const handleMapClick = (event: MapMouseEvent) => {
@@ -900,7 +901,7 @@ export const UsulanCoordinatePickerMap: React.FC<UsulanCoordinatePickerMapProps>
     onPickCoordinate(`${latLng.lat.toFixed(6)}, ${latLng.lng.toFixed(6)}`);
   };
 
-  if (!MAPS_API_KEY) {
+  if (!mapsApiKey) {
     return (
       <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200">
         Google Maps API key belum terkonfigurasi untuk pemilih titik peta interaktif.

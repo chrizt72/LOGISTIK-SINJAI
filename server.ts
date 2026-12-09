@@ -522,7 +522,7 @@ function buildHvbCsvContent(
 
 function buildUsulanCsvContent(reports: UsulanUlpReport[]): string {
   const header =
-    'WAKTU INPUT,TANGGAL USULAN,KATEGORI USULAN,JUDUL USULAN,PENYULANG,KEYPOINT,SEGMENT,LINK FOTO USULAN,KOORDINAT USULAN,NAMA PENGINPUT,STATUS USULAN';
+    'WAKTU INPUT,TANGGAL USULAN,KATEGORI USULAN,JUDUL USULAN,PENYULANG,KEYPOINT,SEGMENT,LINK FOTO USULAN,KOORDINAT USULAN,LINK GOOGLE MAPS,NAMA PENGINPUT,STATUS USULAN';
   const lines = [header];
   for (const r of [...reports].reverse()) {
     const fotoUrls = Array.isArray(r.fotoLinks)
@@ -532,6 +532,21 @@ function buildUsulanCsvContent(reports: UsulanUlpReport[]): string {
           .join(' | ')
       : '';
     const linkFoto = fotoUrls || String(r.driveFolderUrl || '').trim() || '-';
+    const coordStr = String(r.koordinatUsulan || '').trim();
+    const coordMatch = coordStr.match(
+      /(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)/
+    );
+    const fallbackQuery = [r.judulUsulan, r.segment, r.penyulang, 'Sinjai']
+      .filter((v) => v && v !== '-')
+      .join(' ');
+    const googleMapsLink = coordMatch
+      ? `https://www.google.com/maps/search/?api=1&query=${coordMatch[1]},${coordMatch[2]}`
+      : /^https?:\/\//i.test(coordStr)
+      ? coordStr
+      : fallbackQuery
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fallbackQuery)}`
+      : '-';
+
     const cols = [
       String(r.timestampInput || ''),
       String(r.tanggalUsulan || ''),
@@ -541,7 +556,8 @@ function buildUsulanCsvContent(reports: UsulanUlpReport[]): string {
       String(r.keypoint || '-'),
       String(r.segment || '-'),
       linkFoto,
-      String(r.koordinatUsulan || ''),
+      coordStr || '-',
+      googleMapsLink,
       String(r.namaPenginput || ''),
       String(r.statusUsulan || 'TERKIRIM'),
     ];
@@ -2234,6 +2250,14 @@ async function startServer() {
     });
   });
 
+  app.get('/api/runtime-config', (_req, res) => {
+    const googleMapsApiKey = String(
+      process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || ''
+    ).trim();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({ googleMapsApiKey });
+  });
+
   app.use('/api', (req, res) => {
     res.status(404).json({
       success: false,
@@ -2277,9 +2301,26 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath));
+    app.use(express.static(distPath, { index: false }));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      const indexPath = path.join(distPath, 'index.html');
+      try {
+        const html = fs.readFileSync(indexPath, 'utf8');
+        const runtimeConfig = {
+          googleMapsApiKey: String(
+            process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || ''
+          ).trim(),
+        };
+        const safeJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c');
+        const scriptTag = `<script>window.__SINJAI_RUNTIME_CONFIG__=${safeJson};</script>`;
+        const injectedHtml = html.includes('</head>')
+          ? html.replace('</head>', `${scriptTag}</head>`)
+          : `${scriptTag}${html}`;
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.type('html').send(injectedHtml);
+      } catch {
+        res.sendFile(indexPath);
+      }
     });
   }
 

@@ -61,6 +61,7 @@ import {
   playScanErrorAlarm,
   playCommitSuccessChime,
 } from './utils/sound';
+import { useGoogleMapsApiKey } from './utils/mapsConfig';
 import { parseQrPayloadToSNList } from './utils/qrParser';
 import { CameraScannerModal } from './components/CameraScannerModal';
 import {
@@ -236,9 +237,9 @@ interface ReadyOutboundItem extends MaterialRow {
 
 const CONNECTED_SHEET_STORAGE_KEY = 'simlog_sinjai_connected_sheet_v1';
 const SELECTED_TAB_STORAGE_KEY = 'simlog_sinjai_selected_tab_v1';
-const GOOGLE_MAPS_API_KEY = String(import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
 
 export default function App() {
+  const googleMapsApiKey = useGoogleMapsApiKey();
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
 
   useEffect(() => {
@@ -739,7 +740,7 @@ export default function App() {
       }
 
       const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}`;
-      if (usulanUlpReports.length > 0 && lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
+      if (lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
         lastSyncedUsulanTokenKeyRef.current = usulanKey;
         syncUsulanReportsToAllTeknikSheets(accessToken, usulanUlpReports).catch(() => {
           lastSyncedUsulanTokenKeyRef.current = '';
@@ -5466,7 +5467,8 @@ export default function App() {
 
   return (
     <APIProvider
-      apiKey={GOOGLE_MAPS_API_KEY}
+      key={googleMapsApiKey ? 'gmp-configured' : 'gmp-unconfigured'}
+      apiKey={googleMapsApiKey}
       language="id"
       region="ID"
       libraries={['routes', 'marker']}
