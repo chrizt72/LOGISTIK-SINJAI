@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        selfDestroying: true,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -55,70 +56,6 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          skipWaiting: true,
-          clientsClaim: true,
-          cleanupOutdatedCaches: true,
-          maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,csv}'],
-          globIgnores: [
-            'assets/aistudio/image_*.png',
-            'assets/aistudio/Paste_*',
-            'assets/aistudio/MASTER_GARDU_*',
-          ],
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/privacy/,
-            /^\/terms/,
-            /^\/google[a-z0-9_-]+\.html/i,
-          ],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/api\/materials/i,
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'api-materials-cache',
-                networkTimeoutSeconds: 5,
-                expiration: {
-                  maxEntries: 5,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
-        },
         devOptions: {
           enabled: false,
           type: 'module',
@@ -127,18 +64,40 @@ export default defineConfig(() => {
       {
         name: 'inject-google-site-verification',
         transformIndexHtml(html: string) {
+          const tags: Array<{
+            tag: string;
+            attrs?: Record<string, string>;
+            children?: string;
+            injectTo: 'head';
+          }> = [];
           const token = String(process.env.VITE_GOOGLE_SITE_VERIFICATION || '').trim();
-          if (!token || html.includes(`content="${token}"`)) return [];
-          return [
-            {
+          if (token && !html.includes(`content="${token}"`)) {
+            tags.push({
               tag: 'meta',
               attrs: {
                 name: 'google-site-verification',
                 content: token,
               },
               injectTo: 'head',
-            },
-          ];
+            });
+          }
+          const mapsKey = String(
+            process.env.VITE_GOOGLE_MAPS_API_KEY ||
+              process.env.GOOGLE_MAPS_API_KEY ||
+              ''
+          ).trim();
+          if (mapsKey && !html.includes('__SINJAI_RUNTIME_CONFIG__')) {
+            const safeJson = JSON.stringify({ googleMapsApiKey: mapsKey }).replace(
+              /</g,
+              '\\u003c'
+            );
+            tags.push({
+              tag: 'script',
+              children: `window.__SINJAI_RUNTIME_CONFIG__=${safeJson};`,
+              injectTo: 'head',
+            });
+          }
+          return tags;
         },
       },
       // Copies src/assets into dist/ so root-relative URLs like

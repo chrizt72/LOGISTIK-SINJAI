@@ -18,7 +18,7 @@ import {
   formatKmsDistance,
   SegmentRouteComparison,
 } from '../utils/routeDistance';
-import { useGoogleMapsApiKey } from '../utils/mapsConfig';
+import { useGoogleMapsConfig } from '../utils/mapsConfig';
 
 export interface SegmentRouteMeasurementResult extends SegmentRouteComparison {
   distanceMeters: number;
@@ -271,7 +271,11 @@ export const SegmentRouteMeasureCard: React.FC<SegmentRouteMeasureCardProps> = (
   accentColor = 'sky',
   onMeasured,
 }) => {
-  const mapsApiKey = useGoogleMapsApiKey();
+  const {
+    apiKey: mapsApiKey,
+    isResolving: isResolvingMapsKey,
+    refreshConfig: refreshMapsConfig,
+  } = useGoogleMapsConfig();
   const [debouncedAwal, setDebouncedAwal] = useState(koordinatAwal);
   const [debouncedAkhir, setDebouncedAkhir] = useState(koordinatAkhir);
   const [isLoadingRoute, setIsLoadingRoute] = useState(false);
@@ -380,12 +384,29 @@ export const SegmentRouteMeasureCard: React.FC<SegmentRouteMeasureCardProps> = (
         )}
       </div>
 
-      {!mapsApiKey ? (
-        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-          <span>
-            Google Maps API key belum terkonfigurasi. Aktifkan kunci API untuk menghitung jarak rute jalan peta otomatis.
-          </span>
+      {!mapsApiKey && isResolvingMapsKey ? (
+        <div className="rounded-xl bg-white/80 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 p-3 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+          <Loader2 className="w-4 h-4 animate-spin text-[#0b4f6c] shrink-0" />
+          <span>Memuat konfigurasi Google Maps...</span>
+        </div>
+      ) : !mapsApiKey ? (
+        <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Google Maps API key belum terkonfigurasi. Aktifkan kunci API untuk menghitung jarak rute jalan peta otomatis.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void refreshMapsConfig();
+            }}
+            className="min-h-[30px] px-2.5 py-1 text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg inline-flex items-center gap-1"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Muat Ulang</span>
+          </button>
         </div>
       ) : !hasBothValidCoords ? (
         <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-950/50 px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">

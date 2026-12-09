@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -2252,7 +2253,11 @@ async function startServer() {
 
   app.get('/api/runtime-config', (_req, res) => {
     const googleMapsApiKey = String(
-      process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || ''
+      process.env.VITE_GOOGLE_MAPS_API_KEY ||
+        process.env.GOOGLE_MAPS_API_KEY ||
+        process.env.MAPS_API_KEY ||
+        process.env.GMP_API_KEY ||
+        ''
     ).trim();
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({ googleMapsApiKey });
@@ -2308,7 +2313,11 @@ async function startServer() {
         const html = fs.readFileSync(indexPath, 'utf8');
         const runtimeConfig = {
           googleMapsApiKey: String(
-            process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || ''
+            process.env.VITE_GOOGLE_MAPS_API_KEY ||
+              process.env.GOOGLE_MAPS_API_KEY ||
+              process.env.MAPS_API_KEY ||
+              process.env.GMP_API_KEY ||
+              ''
           ).trim(),
         };
         const safeJson = JSON.stringify(runtimeConfig).replace(/</g, '\\u003c');

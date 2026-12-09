@@ -36,7 +36,7 @@ import {
   buildGoogleMapsDirectionsUrl,
   ParsedLatLng,
 } from '../utils/routeDistance';
-import { useGoogleMapsApiKey } from '../utils/mapsConfig';
+import { useGoogleMapsConfig } from '../utils/mapsConfig';
 
 const DEFAULT_SINJAI_CENTER: google.maps.LatLngLiteral = {
   lat: -5.1245,
@@ -191,7 +191,11 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
   const [deleteConfirmReport, setDeleteConfirmReport] = useState<UsulanUlpReport | null>(null);
   const [isDeletingId, setIsDeletingId] = useState<string | null>(null);
 
-  const mapsApiKey = useGoogleMapsApiKey();
+  const {
+    apiKey: mapsApiKey,
+    isResolving: isResolvingMapsKey,
+    refreshConfig: refreshMapsConfig,
+  } = useGoogleMapsConfig();
   const markerRegistryRef = useRef<Record<string, google.maps.marker.AdvancedMarkerElement>>({});
   const mapCardRef = useRef<HTMLDivElement>(null);
 
@@ -473,12 +477,34 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
           )}
         </div>
 
-        {!mapsApiKey ? (
-          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              Google Maps API key belum terkonfigurasi untuk peta interaktif. Tombol "Buka di Google Maps" pada setiap kartu usulan di bawah tetap dapat digunakan langsung.
-            </span>
+        {!mapsApiKey && isResolvingMapsKey ? (
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
+            <Loader2 className="w-4 h-4 animate-spin text-[#0b4f6c] shrink-0" />
+            <span>Memuat konfigurasi Google Maps...</span>
+          </div>
+        ) : !mapsApiKey ? (
+          <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3.5 text-xs text-amber-800 dark:text-amber-200 space-y-2.5">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  Google Maps API key belum terkonfigurasi untuk peta interaktif.
+                </div>
+                <p className="text-[11px] leading-relaxed text-amber-900/90 dark:text-amber-200/90">
+                  Tombol <strong>&quot;Buka di Google Maps&quot;</strong> dan <strong>&quot;Rute&quot;</strong> pada setiap kartu usulan di bawah tetap dapat digunakan langsung. Jika dibuka dari perangkat lain melalui Shared App atau hosting statis (Netlify), pastikan aplikasi telah di-publish ulang atau variabel <code className="font-mono font-semibold">VITE_GOOGLE_MAPS_API_KEY</code> sudah aktif di pengaturan environment deploy.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void refreshMapsConfig();
+              }}
+              className="min-h-[34px] px-3 py-1.5 text-[11px] font-semibold text-amber-950 dark:text-amber-100 bg-amber-100/80 dark:bg-amber-900/50 hover:bg-amber-200/80 border border-amber-300 dark:border-amber-700 rounded-lg inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Muat Ulang Konfigurasi Peta</span>
+            </button>
           </div>
         ) : (
           <div className="relative w-full h-[340px] sm:h-[420px] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800">
@@ -892,7 +918,11 @@ export const UsulanCoordinatePickerMap: React.FC<UsulanCoordinatePickerMapProps>
   koordinatValue,
   onPickCoordinate,
 }) => {
-  const mapsApiKey = useGoogleMapsApiKey();
+  const {
+    apiKey: mapsApiKey,
+    isResolving: isResolvingMapsKey,
+    refreshConfig: refreshMapsConfig,
+  } = useGoogleMapsConfig();
   const parsed = useMemo(() => extractLatLngFromText(koordinatValue), [koordinatValue]);
 
   const handleMapClick = (event: MapMouseEvent) => {
@@ -901,10 +931,31 @@ export const UsulanCoordinatePickerMap: React.FC<UsulanCoordinatePickerMapProps>
     onPickCoordinate(`${latLng.lat.toFixed(6)}, ${latLng.lng.toFixed(6)}`);
   };
 
+  if (!mapsApiKey && isResolvingMapsKey) {
+    return (
+      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-3 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+        <Loader2 className="w-4 h-4 animate-spin text-[#0b4f6c] shrink-0" />
+        <span>Memuat konfigurasi pemilih titik Google Maps...</span>
+      </div>
+    );
+  }
+
   if (!mapsApiKey) {
     return (
-      <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200">
-        Google Maps API key belum terkonfigurasi untuk pemilih titik peta interaktif.
+      <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+        <span>
+          Google Maps API key belum terkonfigurasi untuk pemilih titik peta interaktif. Koordinat tetap dapat diambil lewat tombol GPS atau diketik manual.
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            void refreshMapsConfig();
+          }}
+          className="min-h-[30px] px-2.5 py-1 text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg inline-flex items-center gap-1"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>Muat Ulang</span>
+        </button>
       </div>
     );
   }
