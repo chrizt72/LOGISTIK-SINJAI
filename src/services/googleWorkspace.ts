@@ -19,6 +19,9 @@ import {
   UsulanUlpUploadedFile,
   YantekDatabaseSegment,
   TrafoManagementRecord,
+  DataGarduSheetHeaders,
+  DataGarduSheetRow,
+  DataGarduSheetSnapshot,
 } from '../types/warehouse';
 import { DEFAULT_TEKNIK_SINJAI_DATA } from '../data/teknikSinjaiDatabase';
 import {
@@ -2833,6 +2836,7 @@ export const YANTEK_SHEET_HEADERS = [
   'TEMUAN BUTUH PADAM',
   'REALISASI PEMELIHARAAN (KMS)',
   'REALISASI PANJANG RUTE (KMS)',
+  'STATUS SEGMENT',
   'STATUS LAPORAN',
 ];
 
@@ -2852,6 +2856,7 @@ export const HVB_SHEET_HEADERS = [
   'KETERANGAN EVIDEN',
   'LINK FOLDER EVIDEN',
   'REALISASI PANJANG RUTE (KMS)',
+  'STATUS SEGMENT',
   'STATUS LAPORAN',
 ];
 
@@ -2888,7 +2893,7 @@ export function yantekReportToSheetRows(report: YantekRealisasiReport): string[]
     report.panjangRealisasiRuteKms !== undefined
       ? formatKmsDistance(report.panjangRealisasiRuteKms)
       : '-';
-  const statusLaporanText = report.statusSegment || 'SELESAI';
+  const statusSegmentText = report.statusSegment || '-';
 
   return items.map((item) => [
     formatSheetTextDateCell(report.timestampLaporan, true),
@@ -2908,7 +2913,8 @@ export function yantekReportToSheetRows(report: YantekRealisasiReport): string[]
     String(report.temuanButuhPadam ?? 0),
     formattedPemeliharaanKms,
     formattedRuteKms,
-    statusLaporanText,
+    statusSegmentText,
+    'SELESAI',
   ]);
 }
 
@@ -2934,7 +2940,7 @@ export function hvbReportToSheetRows(report: HvbRealisasiReport): string[][] {
     report.panjangRealisasiRuteKms !== undefined
       ? formatKmsDistance(report.panjangRealisasiRuteKms)
       : '-';
-  const statusLaporanText = report.statusSegment || 'SELESAI';
+  const statusSegmentText = report.statusSegment || '-';
 
   return items.map((item) => [
     formatSheetTextDateCell(report.timestampLaporan, true),
@@ -2952,8 +2958,324 @@ export function hvbReportToSheetRows(report: HvbRealisasiReport): string[][] {
     '',
     '',
     formattedRuteKms,
-    statusLaporanText,
+    statusSegmentText,
+    'SELESAI',
   ]);
+}
+
+/**
+ * Reliably expands a Google Sheet tab's rowCount & columnCount WITHOUT bundling
+ * frozenRowCount (which can fail on sheets with merged cells and silently block
+ * adding columns). Falls back to appendDimension if updateSheetProperties fails.
+ */
+async function ensureSheetGridCapacity(
+  accessToken: string,
+  spreadsheetId: string,
+  tabMeta: SheetTabInfo | undefined,
+  minRows: number,
+  minCols: number,
+  forceAppendExtra = false
+): Promise<void> {
+  if (!tabMeta) return;
+  const currentRows = tabMeta.rowCount || 0;
+  const currentCols = tabMeta.columnCount || 0;
+  const targetRows = Math.max(currentRows, minRows);
+  const targetCols = Math.max(currentCols, minCols);
+
+  if (!forceAppendExtra && currentRows >= minRows && currentCols >= minCols) {
+    return;
+  }
+
+  let expanded = false;
+  if (!forceAppendExtra) {
+    try {
+      const resizeRes = await sheetsFetchWithRetry(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+          spreadsheetId
+        )}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requests: [
+              {
+                updateSheetProperties: {
+                  properties: {
+                    sheetId: tabMeta.sheetId,
+                    gridProperties: {
+                      rowCount: targetRows,
+                      columnCount: targetCols,
+                    },
+                  },
+                  fields: 'gridProperties.rowCount,gridProperties.columnCount',
+                },
+              },
+            ],
+          }),
+        }
+      );
+      if (resizeRes.ok) {
+        expanded = true;
+        tabMeta.rowCount = targetRows;
+        tabMeta.columnCount = targetCols;
+        invalidateSpreadsheetMetadataCache(spreadsheetId);
+      }
+    } catch {
+      // Fall through to appendDimension fallback
+    }
+  }
+
+  if (!expanded) {
+    const appendRequests: any[] = [];
+    const extraCols = forceAppendExtra
+      ? Math.max(6, minCols - currentCols)
+      : Math.max(0, minCols - currentCols);
+    const extraRows = forceAppendExtra
+      ? Math.max(200, minRows - currentRows)
+      : Math.max(0, minRows - currentRows);
+
+    if (extraCols > 0) {
+      appendRequests.push({
+        appendDimension: {
+          sheetId: tabMeta.sheetId,
+          dimension: 'COLUMNS',
+          length: extraCols,
+        },
+      });
+    }
+    if (extraRows > 0) {
+      appendRequests.push({
+        appendDimension: {
+          sheetId: tabMeta.sheetId,
+          dimension: 'ROWS',
+          length: extraRows,
+        },
+      });
+    }
+
+    if (appendRequests.length > 0) {
+      try {
+        const appendRes = await sheetsFetchWithRetry(
+          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+            spreadsheetId
+          )}:batchUpdate`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ requests: appendRequests }),
+          }
+        );
+        if (appendRes.ok) {
+          tabMeta.columnCount = currentCols + extraCols;
+          tabMeta.rowCount = currentRows + extraRows;
+          invalidateSpreadsheetMetadataCache(spreadsheetId);
+        }
+      } catch {
+        // Non-fatal; caller will report API error if write still fails
+      }
+    }
+  }
+}
+
+/**
+ * Safely clears an entire sheet tab (without hardcoded A1:Z2000 bounds that can
+ * exceed narrow sheets), ensures grid capacity, writes all rows from A1, and
+ * auto-recovers once if Google Sheets reports a grid-limit error.
+ */
+async function writeTableToSheetWithGridRetry(
+  accessToken: string,
+  spreadsheetId: string,
+  targetTab: string,
+  tabMeta: SheetTabInfo | undefined,
+  values: string[][],
+  errorLabel: string
+): Promise<void> {
+  const requiredCols = Math.max(1, ...values.map((r) => r.length));
+  const requiredRows = Math.max(values.length + 100, 1500);
+
+  await ensureSheetGridCapacity(accessToken, spreadsheetId, tabMeta, requiredRows, requiredCols);
+
+  // Clear the entire tab cleanly using tab-only range (never exceeds sheet grid limits)
+  const clearTabRange = encodeURIComponent(quoteSheetTab(targetTab));
+  await sheetsFetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${clearTabRange}:clear`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+    }
+  ).catch(() => {});
+
+  const writeRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1'));
+  const doPut = () =>
+    sheetsFetchWithRetry(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${writeRange}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          majorDimension: 'ROWS',
+          values,
+        }),
+      }
+    );
+
+  let putRes = await doPut();
+  if (!putRes.ok && putRes.status === 400) {
+    const errText = await putRes
+      .clone()
+      .text()
+      .catch(() => '');
+    if (/exceeds grid limits|grid/i.test(errText)) {
+      invalidateSpreadsheetMetadataCache(spreadsheetId);
+      const freshMeta = await getSpreadsheetMetadata(accessToken, spreadsheetId, true).catch(
+        () => null
+      );
+      const freshTab = freshMeta?.sheets.find((s) => s.title === targetTab) || tabMeta;
+      await ensureSheetGridCapacity(
+        accessToken,
+        spreadsheetId,
+        freshTab,
+        requiredRows,
+        requiredCols,
+        true
+      );
+      putRes = await doPut();
+    }
+  }
+
+  if (!putRes.ok) {
+    throw new Error(await extractGoogleApiError(putRes, errorLabel));
+  }
+}
+
+/**
+ * Formats header row styling, body alignment, column widths, and frozen header row
+ * cleanly (non-fatal if formatting fails on protected/merged legacy sheets).
+ */
+async function formatTeknikSheetTable(
+  accessToken: string,
+  spreadsheetId: string,
+  tabMeta: SheetTabInfo | undefined,
+  headerCount: number,
+  dataRowCount: number,
+  colWidths: number[]
+): Promise<void> {
+  if (!tabMeta) return;
+  const formatRequests: any[] = [
+    {
+      repeatCell: {
+        range: {
+          sheetId: tabMeta.sheetId,
+          startRowIndex: 0,
+          endRowIndex: 1,
+          startColumnIndex: 0,
+          endColumnIndex: headerCount,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: { red: 0.031, green: 0.239, blue: 0.329 },
+            horizontalAlignment: 'CENTER',
+            verticalAlignment: 'MIDDLE',
+            wrapStrategy: 'WRAP',
+            textFormat: {
+              foregroundColor: { red: 1, green: 1, blue: 1 },
+              bold: true,
+              fontSize: 10,
+            },
+          },
+        },
+        fields:
+          'userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)',
+      },
+    },
+    {
+      repeatCell: {
+        range: {
+          sheetId: tabMeta.sheetId,
+          startRowIndex: 1,
+          endRowIndex: Math.max(dataRowCount + 1, 2),
+          startColumnIndex: 0,
+          endColumnIndex: headerCount,
+        },
+        cell: {
+          userEnteredFormat: {
+            verticalAlignment: 'MIDDLE',
+            wrapStrategy: 'WRAP',
+          },
+        },
+        fields: 'userEnteredFormat(verticalAlignment,wrapStrategy)',
+      },
+    },
+    ...colWidths.slice(0, headerCount).map((pixelSize, idx) => ({
+      updateDimensionProperties: {
+        range: {
+          sheetId: tabMeta.sheetId,
+          dimension: 'COLUMNS',
+          startIndex: idx,
+          endIndex: idx + 1,
+        },
+        properties: { pixelSize },
+        fields: 'pixelSize',
+      },
+    })),
+  ];
+
+  await sheetsFetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ requests: formatRequests }),
+    }
+  ).catch(() => {});
+
+  // Keep frozenRowCount isolated so merged cells in row 1 never cancel header formatting
+  await sheetsFetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        requests: [
+          {
+            updateSheetProperties: {
+              properties: {
+                sheetId: tabMeta.sheetId,
+                gridProperties: { frozenRowCount: 1 },
+              },
+              fields: 'gridProperties.frozenRowCount',
+            },
+          },
+        ],
+      }),
+    }
+  ).catch(() => {});
 }
 
 export interface TeknikSheetSyncOptions {
@@ -2993,7 +3315,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
     const shouldSyncUsulan = options.syncUsulan === true;
     const shouldInitDb = options.initDb === true;
 
-    let meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+    // Always read fresh spreadsheet metadata so columnCount/rowCount are never stale
+    let meta = await getSpreadsheetMetadata(accessToken, spreadsheetId, true);
     const usedSheetIds = new Set(meta.sheets.map((s) => s.sheetId));
     const usedTitlesUpper = new Set(meta.sheets.map((s) => s.title.toUpperCase().trim()));
     let structureChanged = false;
@@ -3126,29 +3449,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           (yantekSheet.rowCount || 0) < 500 ||
           (yantekSheet.columnCount || 0) < YANTEK_SHEET_HEADERS.length;
 
-        if (canRenameToYantek || needsGridExpand) {
-          const props: any = {
-            sheetId: yantekSheet.sheetId,
-            gridProperties: {
-              rowCount: Math.max(yantekSheet.rowCount || 0, 1500),
-              columnCount: Math.max(
-                yantekSheet.columnCount || 0,
-                YANTEK_SHEET_HEADERS.length
-              ),
-              frozenRowCount: 1,
-            },
-          };
-          const fields = [
-            'gridProperties.rowCount',
-            'gridProperties.columnCount',
-            'gridProperties.frozenRowCount',
-          ];
-          if (canRenameToYantek) {
-            props.title = 'YANTEK';
-            yantekSheetTitle = 'YANTEK';
-            fields.push('title');
-            structureChanged = true;
-          }
+        if (canRenameToYantek) {
           await sheetsFetchWithRetry(
             `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
               spreadsheetId
@@ -3160,10 +3461,28 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify({
-                requests: [{ updateSheetProperties: { properties: props, fields: fields.join(',') } }],
+                requests: [
+                  {
+                    updateSheetProperties: {
+                      properties: { sheetId: yantekSheet.sheetId, title: 'YANTEK' },
+                      fields: 'title',
+                    },
+                  },
+                ],
               }),
             }
           ).catch(() => {});
+          yantekSheetTitle = 'YANTEK';
+          structureChanged = true;
+        }
+        if (needsGridExpand) {
+          await ensureSheetGridCapacity(
+            accessToken,
+            spreadsheetId,
+            yantekSheet,
+            1500,
+            YANTEK_SHEET_HEADERS.length
+          );
         }
       } else {
         structureChanged = true;
@@ -3258,25 +3577,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
             (hvbSheet.rowCount || 0) < 500 ||
             (hvbSheet.columnCount || 0) < HVB_SHEET_HEADERS.length;
 
-          if (canRenameToHvb || needsGridExpand) {
-            const props: any = {
-              sheetId: hvbSheet.sheetId,
-              gridProperties: {
-                rowCount: Math.max(hvbSheet.rowCount || 0, 1500),
-                columnCount: Math.max(hvbSheet.columnCount || 0, HVB_SHEET_HEADERS.length),
-                frozenRowCount: 1,
-              },
-            };
-            const fields = [
-              'gridProperties.rowCount',
-              'gridProperties.columnCount',
-              'gridProperties.frozenRowCount',
-            ];
-            if (canRenameToHvb) {
-              props.title = 'HVB';
-              fields.push('title');
-            }
-            const updateHvbPropRes = await sheetsFetchWithRetry(
+          if (canRenameToHvb) {
+            const renameRes = await sheetsFetchWithRetry(
               `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
                 spreadsheetId
               )}:batchUpdate`,
@@ -3287,14 +3589,30 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                   'Content-Type': 'application/json',
                 },
                 body: JSON.stringify({
-                  requests: [{ updateSheetProperties: { properties: props, fields: fields.join(',') } }],
+                  requests: [
+                    {
+                      updateSheetProperties: {
+                        properties: { sheetId: hvbSheet.sheetId, title: 'HVB' },
+                        fields: 'title',
+                      },
+                    },
+                  ],
                 }),
               }
             );
-            if (updateHvbPropRes.ok && canRenameToHvb) {
+            if (renameRes.ok) {
               hvbSheetTitle = 'HVB';
               structureChanged = true;
             }
+          }
+          if (needsGridExpand) {
+            await ensureSheetGridCapacity(
+              accessToken,
+              spreadsheetId,
+              hvbSheet,
+              1500,
+              HVB_SHEET_HEADERS.length
+            );
           }
         } else {
           structureChanged = true;
@@ -3392,25 +3710,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
             (usulanSheet.rowCount || 0) < 500 ||
             (usulanSheet.columnCount || 0) < USULAN_SHEET_HEADERS.length;
 
-          if (canRenameToUsulan || needsGridExpand) {
-            const props: any = {
-              sheetId: usulanSheet.sheetId,
-              gridProperties: {
-                rowCount: Math.max(usulanSheet.rowCount || 0, 1500),
-                columnCount: Math.max(usulanSheet.columnCount || 0, USULAN_SHEET_HEADERS.length),
-                frozenRowCount: 1,
-              },
-            };
-            const fields = [
-              'gridProperties.rowCount',
-              'gridProperties.columnCount',
-              'gridProperties.frozenRowCount',
-            ];
-            if (canRenameToUsulan) {
-              props.title = 'USULAN';
-              fields.push('title');
-            }
-            const updateUsulanPropRes = await sheetsFetchWithRetry(
+          if (canRenameToUsulan) {
+            const renameUsulanRes = await sheetsFetchWithRetry(
               `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
                 spreadsheetId
               )}:batchUpdate`,
@@ -3422,15 +3723,29 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                 },
                 body: JSON.stringify({
                   requests: [
-                    { updateSheetProperties: { properties: props, fields: fields.join(',') } },
+                    {
+                      updateSheetProperties: {
+                        properties: { sheetId: usulanSheet.sheetId, title: 'USULAN' },
+                        fields: 'title',
+                      },
+                    },
                   ],
                 }),
               }
             );
-            if (updateUsulanPropRes.ok && canRenameToUsulan) {
+            if (renameUsulanRes.ok) {
               usulanSheetTitle = 'USULAN';
               structureChanged = true;
             }
+          }
+          if (needsGridExpand) {
+            await ensureSheetGridCapacity(
+              accessToken,
+              spreadsheetId,
+              usulanSheet,
+              1500,
+              USULAN_SHEET_HEADERS.length
+            );
           }
         } else {
           structureChanged = true;
@@ -3597,6 +3912,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
       const orderedYantekReports = [...existingReports].reverse();
 
       for (const targetYantekTab of targetYantekTabTitles) {
+        const tabMeta = meta.sheets.find((s) => s.title === targetYantekTab);
         const yantekReadRange = encodeURIComponent(quoteSheetTab(targetYantekTab));
         const yantekReadRes = await sheetsFetchWithRetry(
           `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -3631,7 +3947,12 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           const headerRuteKmsIdx = headerRow.findIndex((h) =>
             h.includes('PANJANG RUTE')
           );
-          const headerStatusIdx = headerRow.findIndex((h) => h.includes('STATUS'));
+          const headerStatusSegmentIdx = headerRow.findIndex((h) =>
+            h.includes('STATUS SEGMENT')
+          );
+          const headerStatusLaporanIdx = headerRow.findIndex(
+            (h) => h.includes('STATUS LAPORAN') || (h.includes('STATUS') && !h.includes('SEGMENT'))
+          );
 
           for (let i = 0; i < rawVals.length; i++) {
             const row = rawVals[i] || [];
@@ -3649,6 +3970,32 @@ export async function ensureAndFormatTeknikSinjaiSheets(
             ) {
               continue;
             }
+
+            const rawLegacyStatus = String(
+              (headerStatusLaporanIdx >= 0
+                ? row[headerStatusLaporanIdx]
+                : headerPemeliharaanIdx >= 0
+                ? row[headerTemuanIdx >= 0 ? 16 : 15]
+                : row.length >= 16
+                ? row[16]
+                : row[14]) || 'SELESAI'
+            )
+              .trim()
+              .toUpperCase();
+
+            const migratedStatusSegment =
+              headerStatusSegmentIdx >= 0
+                ? String(row[headerStatusSegmentIdx] ?? '').trim().toUpperCase()
+                : rawLegacyStatus === 'SEGMENT BELUM SELESAI' ||
+                  rawLegacyStatus === 'SEGMENT SELESAI'
+                ? rawLegacyStatus
+                : '';
+
+            const normalizedStatusLaporan =
+              rawLegacyStatus === 'SEGMENT BELUM SELESAI' ||
+              rawLegacyStatus === 'SEGMENT SELESAI'
+                ? 'SELESAI'
+                : rawLegacyStatus || 'SELESAI';
 
             const normalizedRow: string[] =
               headerPemeliharaanIdx >= 0
@@ -3670,11 +4017,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                     headerTemuanIdx >= 0 ? String(row[headerTemuanIdx] ?? '0') : '',
                     String(row[headerPemeliharaanIdx] ?? ''),
                     headerRuteKmsIdx >= 0 ? String(row[headerRuteKmsIdx] ?? '') : '',
-                    String(
-                      (headerStatusIdx >= 0
-                        ? row[headerStatusIdx]
-                        : row[headerTemuanIdx >= 0 ? 16 : 15]) || 'SELESAI'
-                    ),
+                    migratedStatusSegment,
+                    normalizedStatusLaporan,
                   ]
                 : row.length >= 16
                 ? [
@@ -3695,7 +4039,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                     '',
                     '',
                     '',
-                    String(row[16] || 'SELESAI'),
+                    migratedStatusSegment,
+                    normalizedStatusLaporan,
                   ]
                 : [
                     formatSheetTextDateCell(row[0], true),
@@ -3715,7 +4060,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                     '',
                     '',
                     '',
-                    String(row[14] || 'SELESAI'),
+                    migratedStatusSegment,
+                    normalizedStatusLaporan,
                   ];
 
             const tsKey = makeYantekTsKey(normalizedRow);
@@ -3735,8 +4081,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
         const appYantekPemeliharaanByContent = new Map<string, string>();
         const appYantekRuteByTs = new Map<string, string>();
         const appYantekRuteByContent = new Map<string, string>();
-        const appYantekStatusByTs = new Map<string, string>();
-        const appYantekStatusByContent = new Map<string, string>();
+        const appYantekStatusSegByTs = new Map<string, string>();
+        const appYantekStatusSegByContent = new Map<string, string>();
         for (const appRow of appYantekRows) {
           appYantekTemuanByTs.set(makeYantekTsKey(appRow), appRow[14]);
           appYantekTemuanByContent.set(makeYantekContentKey(appRow), appRow[14]);
@@ -3744,8 +4090,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           appYantekPemeliharaanByContent.set(makeYantekContentKey(appRow), appRow[15]);
           appYantekRuteByTs.set(makeYantekTsKey(appRow), appRow[16]);
           appYantekRuteByContent.set(makeYantekContentKey(appRow), appRow[16]);
-          appYantekStatusByTs.set(makeYantekTsKey(appRow), appRow[17]);
-          appYantekStatusByContent.set(makeYantekContentKey(appRow), appRow[17]);
+          appYantekStatusSegByTs.set(makeYantekTsKey(appRow), appRow[17]);
+          appYantekStatusSegByContent.set(makeYantekContentKey(appRow), appRow[17]);
         }
 
         const existingYantekGroupItems = new Map<
@@ -3785,16 +4131,23 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               r[15] = formatPemeliharaanKms(summary.realisasiPemeliharaanKms);
             }
           }
-          if (r[16] === '') {
-            r[16] =
-              appYantekRuteByTs.get(tsKey) ??
-              appYantekRuteByContent.get(contentKey) ??
-              '-';
+          const matchedRute =
+            appYantekRuteByTs.get(tsKey) ?? appYantekRuteByContent.get(contentKey);
+          if (matchedRute && matchedRute !== '-' && (!r[16] || r[16] === '-')) {
+            r[16] = matchedRute;
+          } else if (!r[16]) {
+            r[16] = '-';
           }
-          const matchedStatus =
-            appYantekStatusByTs.get(tsKey) ?? appYantekStatusByContent.get(contentKey);
-          if (matchedStatus && matchedStatus !== 'SELESAI') {
-            r[17] = matchedStatus;
+
+          const matchedStatusSeg =
+            appYantekStatusSegByTs.get(tsKey) ?? appYantekStatusSegByContent.get(contentKey);
+          if (matchedStatusSeg && matchedStatusSeg !== '-' && (!r[17] || r[17] === '-')) {
+            r[17] = matchedStatusSeg;
+          } else if (!r[17]) {
+            r[17] = '-';
+          }
+          if (!r[18]) {
+            r[18] = 'SELESAI';
           }
         }
 
@@ -3809,45 +4162,23 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           }
         }
 
-        const yantekClearRange = encodeURIComponent(quoteSheetRange(targetYantekTab, 'A1:Z2000'));
-        await sheetsFetchWithRetry(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-            spreadsheetId
-          )}/values/${yantekClearRange}:clear`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-          }
-        ).catch(() => {});
-
-        const yantekWriteRange = encodeURIComponent(quoteSheetRange(targetYantekTab, 'A1'));
-        const yantekPutRes = await sheetsFetchWithRetry(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-            spreadsheetId
-          )}/values/${yantekWriteRange}?valueInputOption=USER_ENTERED`,
-          {
-            method: 'PUT',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              majorDimension: 'ROWS',
-              values: [YANTEK_SHEET_HEADERS, ...mergedYantekRows],
-            }),
-          }
+        await writeTableToSheetWithGridRetry(
+          accessToken,
+          spreadsheetId,
+          targetYantekTab,
+          tabMeta,
+          [YANTEK_SHEET_HEADERS, ...mergedYantekRows],
+          `Gagal menulis data laporan ke Sheet "${targetYantekTab}"`
         );
-        if (!yantekPutRes.ok) {
-          throw new Error(
-            await extractGoogleApiError(
-              yantekPutRes,
-              `Gagal menulis data laporan ke Sheet "${targetYantekTab}"`
-            )
-          );
-        }
+
+        await formatTeknikSheetTable(
+          accessToken,
+          spreadsheetId,
+          tabMeta,
+          YANTEK_SHEET_HEADERS.length,
+          mergedYantekRows.length,
+          [160, 130, 145, 160, 135, 135, 185, 110, 240, 110, 175, 175, 115, 115, 125, 145, 155, 175, 120]
+        );
       }
     }
 
@@ -3885,44 +4216,6 @@ export async function ensureAndFormatTeknikSinjaiSheets(
 
         for (const targetTab of targetHvbTabTitles) {
           const tabMeta = meta.sheets.find((s) => s.title === targetTab);
-          if (
-            tabMeta &&
-            ((tabMeta.columnCount || 0) < HVB_SHEET_HEADERS.length ||
-              (tabMeta.rowCount || 0) < 500)
-          ) {
-            await sheetsFetchWithRetry(
-              `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-                spreadsheetId
-              )}:batchUpdate`,
-              {
-                method: 'POST',
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                  requests: [
-                    {
-                      updateSheetProperties: {
-                        properties: {
-                          sheetId: tabMeta.sheetId,
-                          gridProperties: {
-                            rowCount: Math.max(tabMeta.rowCount || 0, 1500),
-                            columnCount: Math.max(
-                              tabMeta.columnCount || 0,
-                              HVB_SHEET_HEADERS.length
-                            ),
-                          },
-                        },
-                        fields: 'gridProperties.rowCount,gridProperties.columnCount',
-                      },
-                    },
-                  ],
-                }),
-              }
-            ).catch(() => {});
-          }
-
           const hvbReadRange = encodeURIComponent(quoteSheetTab(targetTab));
           const hvbReadRes = await sheetsFetchWithRetry(
             `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -3960,7 +4253,12 @@ export async function ensureAndFormatTeknikSinjaiSheets(
             const headerRuteKmsIdx = headerRow.findIndex((h) =>
               h.includes('PANJANG RUTE')
             );
-            const headerStatusIdx = headerRow.findIndex((h) => h.includes('STATUS'));
+            const headerStatusSegmentIdx = headerRow.findIndex((h) =>
+              h.includes('STATUS SEGMENT')
+            );
+            const headerStatusLaporanIdx = headerRow.findIndex(
+              (h) => h.includes('STATUS LAPORAN') || (h.includes('STATUS') && !h.includes('SEGMENT'))
+            );
 
             for (let i = 0; i < rawVals.length; i++) {
               const row = rawVals[i] || [];
@@ -3990,8 +4288,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               const rowRuteVal =
                 headerRuteKmsIdx >= 0 ? String(row[headerRuteKmsIdx] || '').trim() : '';
               const rawStatusVal = String(
-                (headerStatusIdx >= 0
-                  ? row[headerStatusIdx]
+                (headerStatusLaporanIdx >= 0
+                  ? row[headerStatusLaporanIdx]
                   : headerPemeliharaanIdx >= 0
                   ? row[12]
                   : row.length >= 13
@@ -4000,6 +4298,20 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               )
                 .trim()
                 .toUpperCase();
+
+              const migratedStatusSegment =
+                headerStatusSegmentIdx >= 0
+                  ? String(row[headerStatusSegmentIdx] ?? '').trim().toUpperCase()
+                  : rawStatusVal === 'SEGMENT BELUM SELESAI' ||
+                    rawStatusVal === 'SEGMENT SELESAI'
+                  ? rawStatusVal
+                  : '';
+
+              const normalizedStatusLaporan =
+                rawStatusVal === 'SEGMENT BELUM SELESAI' ||
+                rawStatusVal === 'SEGMENT SELESAI'
+                  ? 'SELESAI'
+                  : rawStatusVal || 'SELESAI';
 
               if (rowLinkVal && !existingSheetFolderUrlByDate.has(rowDateKey)) {
                 existingSheetFolderUrlByDate.set(rowDateKey, rowLinkVal);
@@ -4035,7 +4347,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                       rowKetVal,
                       rowLinkVal,
                       rowRuteVal,
-                      rawStatusVal || 'SELESAI',
+                      migratedStatusSegment,
+                      normalizedStatusLaporan,
                     ]
                   : row.length >= 13
                   ? [
@@ -4054,7 +4367,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                       '',
                       '',
                       '',
-                      String(row[13] || 'SELESAI'),
+                      migratedStatusSegment,
+                      normalizedStatusLaporan,
                     ]
                   : [
                       formatSheetTextDateCell(row[0], true),
@@ -4072,7 +4386,8 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                       '',
                       '',
                       '',
-                      String(row[11] || 'SELESAI'),
+                      migratedStatusSegment,
+                      normalizedStatusLaporan,
                     ];
 
               const tsKey = makeHvbTsKey(normalizedRow);
@@ -4090,15 +4405,15 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           const appHvbPemeliharaanByContent = new Map<string, string>();
           const appHvbRuteByTs = new Map<string, string>();
           const appHvbRuteByContent = new Map<string, string>();
-          const appHvbStatusByTs = new Map<string, string>();
-          const appHvbStatusByContent = new Map<string, string>();
+          const appHvbStatusSegByTs = new Map<string, string>();
+          const appHvbStatusSegByContent = new Map<string, string>();
           for (const appRow of appHvbRows) {
             appHvbPemeliharaanByTs.set(makeHvbTsKey(appRow), appRow[11]);
             appHvbPemeliharaanByContent.set(makeHvbContentKey(appRow), appRow[11]);
             appHvbRuteByTs.set(makeHvbTsKey(appRow), appRow[14]);
             appHvbRuteByContent.set(makeHvbContentKey(appRow), appRow[14]);
-            appHvbStatusByTs.set(makeHvbTsKey(appRow), appRow[15]);
-            appHvbStatusByContent.set(makeHvbContentKey(appRow), appRow[15]);
+            appHvbStatusSegByTs.set(makeHvbTsKey(appRow), appRow[15]);
+            appHvbStatusSegByContent.set(makeHvbContentKey(appRow), appRow[15]);
           }
 
           const existingHvbGroupItems = new Map<
@@ -4131,14 +4446,23 @@ export async function ensureAndFormatTeknikSinjaiSheets(
                 r[11] = formatPemeliharaanKms(summary.realisasiPemeliharaanKms);
               }
             }
-            if (r[14] === '') {
-              r[14] =
-                appHvbRuteByTs.get(tsKey) ?? appHvbRuteByContent.get(contentKey) ?? '-';
+            const matchedRute =
+              appHvbRuteByTs.get(tsKey) ?? appHvbRuteByContent.get(contentKey);
+            if (matchedRute && matchedRute !== '-' && (!r[14] || r[14] === '-')) {
+              r[14] = matchedRute;
+            } else if (!r[14]) {
+              r[14] = '-';
             }
-            const matchedStatus =
-              appHvbStatusByTs.get(tsKey) ?? appHvbStatusByContent.get(contentKey);
-            if (matchedStatus && matchedStatus !== 'SELESAI') {
-              r[15] = matchedStatus;
+
+            const matchedStatusSeg =
+              appHvbStatusSegByTs.get(tsKey) ?? appHvbStatusSegByContent.get(contentKey);
+            if (matchedStatusSeg && matchedStatusSeg !== '-' && (!r[15] || r[15] === '-')) {
+              r[15] = matchedStatusSeg;
+            } else if (!r[15]) {
+              r[15] = '-';
+            }
+            if (!r[16]) {
+              r[16] = 'SELESAI';
             }
           }
 
@@ -4215,6 +4539,7 @@ export async function ensureAndFormatTeknikSinjaiSheets(
               notes.join(' | '),
               '',
               '-',
+              '-',
               'EVIDEN DIUPLOAD',
             ]);
           }
@@ -4243,45 +4568,23 @@ export async function ensureAndFormatTeknikSinjaiSheets(
             }
           }
 
-          const hvbClearRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1:Z2000'));
-          await sheetsFetchWithRetry(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-              spreadsheetId
-            )}/values/${hvbClearRange}:clear`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-            }
-          ).catch(() => {});
-
-          const hvbWriteRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1'));
-          const hvbPutRes = await sheetsFetchWithRetry(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-              spreadsheetId
-            )}/values/${hvbWriteRange}?valueInputOption=USER_ENTERED`,
-            {
-              method: 'PUT',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                majorDimension: 'ROWS',
-                values: [HVB_SHEET_HEADERS, ...mergedHvbRows],
-              }),
-            }
+          await writeTableToSheetWithGridRetry(
+            accessToken,
+            spreadsheetId,
+            targetTab,
+            tabMeta,
+            [HVB_SHEET_HEADERS, ...mergedHvbRows],
+            `Gagal menulis data laporan ke Sheet "${targetTab}"`
           );
-          if (!hvbPutRes.ok && !shouldSyncYantek) {
-            throw new Error(
-              await extractGoogleApiError(
-                hvbPutRes,
-                `Gagal menulis data laporan ke Sheet "${targetTab}"`
-              )
-            );
-          }
+
+          await formatTeknikSheetTable(
+            accessToken,
+            spreadsheetId,
+            tabMeta,
+            HVB_SHEET_HEADERS.length,
+            mergedHvbRows.length,
+            [160, 130, 145, 135, 135, 185, 110, 240, 110, 175, 175, 145, 200, 260, 155, 175, 125]
+          );
         }
       } catch (err) {
         if (!shouldSyncYantek) throw err;
@@ -4313,46 +4616,6 @@ export async function ensureAndFormatTeknikSinjaiSheets(
 
       for (const targetTab of targetUsulanTabTitles) {
         const tabMeta = meta.sheets.find((s) => s.title === targetTab);
-        if (
-          tabMeta &&
-          ((tabMeta.columnCount || 0) < USULAN_SHEET_HEADERS.length ||
-            (tabMeta.rowCount || 0) < 500)
-        ) {
-          await sheetsFetchWithRetry(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-              spreadsheetId
-            )}:batchUpdate`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                requests: [
-                  {
-                    updateSheetProperties: {
-                      properties: {
-                        sheetId: tabMeta.sheetId,
-                        gridProperties: {
-                          rowCount: Math.max(tabMeta.rowCount || 0, 1500),
-                          columnCount: Math.max(
-                            tabMeta.columnCount || 0,
-                            USULAN_SHEET_HEADERS.length
-                          ),
-                          frozenRowCount: 1,
-                        },
-                      },
-                      fields:
-                        'gridProperties.rowCount,gridProperties.columnCount,gridProperties.frozenRowCount',
-                    },
-                  },
-                ],
-              }),
-            }
-          ).catch(() => {});
-        }
-
         const usulanReadRange = encodeURIComponent(quoteSheetTab(targetTab));
         const usulanReadRes = await sheetsFetchWithRetry(
           `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -4424,132 +4687,23 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           }
         }
 
-        const usulanClearRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1:Z2000'));
-        await sheetsFetchWithRetry(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-            spreadsheetId
-          )}/values/${usulanClearRange}:clear`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-          }
-        ).catch(() => {});
-
-        const usulanWriteRange = encodeURIComponent(quoteSheetRange(targetTab, 'A1'));
-        const usulanPutRes = await sheetsFetchWithRetry(
-          `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-            spreadsheetId
-          )}/values/${usulanWriteRange}?valueInputOption=USER_ENTERED`,
-          {
-            method: 'PUT',
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              majorDimension: 'ROWS',
-              values: [USULAN_SHEET_HEADERS, ...mergedUsulanRows],
-            }),
-          }
+        await writeTableToSheetWithGridRetry(
+          accessToken,
+          spreadsheetId,
+          targetTab,
+          tabMeta,
+          [USULAN_SHEET_HEADERS, ...mergedUsulanRows],
+          `Gagal menulis data Usulan ULP ke Sheet "${targetTab}"`
         );
 
-        if (!usulanPutRes.ok) {
-          throw new Error(
-            await extractGoogleApiError(
-              usulanPutRes,
-              `Gagal menulis data Usulan ULP ke Sheet "${targetTab}"`
-            )
-          );
-        }
-
-        // Format header row & column widths cleanly on Sheet USULAN
-        if (tabMeta) {
-          const colWidths = [165, 130, 175, 290, 320, 190, 180, 125];
-          const formatRequests: any[] = [
-            {
-              updateSheetProperties: {
-                properties: {
-                  sheetId: tabMeta.sheetId,
-                  gridProperties: { frozenRowCount: 1 },
-                },
-                fields: 'gridProperties.frozenRowCount',
-              },
-            },
-            {
-              repeatCell: {
-                range: {
-                  sheetId: tabMeta.sheetId,
-                  startRowIndex: 0,
-                  endRowIndex: 1,
-                  startColumnIndex: 0,
-                  endColumnIndex: USULAN_SHEET_HEADERS.length,
-                },
-                cell: {
-                  userEnteredFormat: {
-                    backgroundColor: { red: 0.031, green: 0.239, blue: 0.329 },
-                    horizontalAlignment: 'CENTER',
-                    verticalAlignment: 'MIDDLE',
-                    wrapStrategy: 'WRAP',
-                    textFormat: {
-                      foregroundColor: { red: 1, green: 1, blue: 1 },
-                      bold: true,
-                      fontSize: 10,
-                    },
-                  },
-                },
-                fields:
-                  'userEnteredFormat(backgroundColor,horizontalAlignment,verticalAlignment,wrapStrategy,textFormat)',
-              },
-            },
-            {
-              repeatCell: {
-                range: {
-                  sheetId: tabMeta.sheetId,
-                  startRowIndex: 1,
-                  endRowIndex: Math.max(mergedUsulanRows.length + 1, 2),
-                  startColumnIndex: 0,
-                  endColumnIndex: USULAN_SHEET_HEADERS.length,
-                },
-                cell: {
-                  userEnteredFormat: {
-                    verticalAlignment: 'MIDDLE',
-                    wrapStrategy: 'WRAP',
-                  },
-                },
-                fields: 'userEnteredFormat(verticalAlignment,wrapStrategy)',
-              },
-            },
-            ...colWidths.map((pixelSize, idx) => ({
-              updateDimensionProperties: {
-                range: {
-                  sheetId: tabMeta.sheetId,
-                  dimension: 'COLUMNS',
-                  startIndex: idx,
-                  endIndex: idx + 1,
-                },
-                properties: { pixelSize },
-                fields: 'pixelSize',
-              },
-            })),
-          ];
-
-          await sheetsFetchWithRetry(
-            `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-              spreadsheetId
-            )}:batchUpdate`,
-            {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({ requests: formatRequests }),
-            }
-          ).catch(() => {});
-        }
+        await formatTeknikSheetTable(
+          accessToken,
+          spreadsheetId,
+          tabMeta,
+          USULAN_SHEET_HEADERS.length,
+          mergedUsulanRows.length,
+          [165, 130, 175, 290, 320, 190, 180, 125]
+        );
       }
     }
 
@@ -4623,17 +4777,17 @@ export async function syncYantekReportsToAllTeknikSheets(
       );
 
       const candidateIds: string[] = [];
-      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
-        if (!candidateIds.includes(knownId)) {
-          candidateIds.push(knownId);
-        }
-      }
       if (preferredSpreadsheetId && !candidateIds.includes(preferredSpreadsheetId)) {
         candidateIds.push(preferredSpreadsheetId);
       }
       for (const f of exactMatches) {
         if (!candidateIds.includes(f.id)) {
           candidateIds.push(f.id);
+        }
+      }
+      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+        if (!candidateIds.includes(knownId)) {
+          candidateIds.push(knownId);
         }
       }
       for (const f of matchingDriveFiles) {
@@ -4660,14 +4814,16 @@ export async function syncYantekReportsToAllTeknikSheets(
       let primaryMeta: SpreadsheetMetadata | null = null;
       let syncedCount = 0;
       let lastError: any = null;
+      let targetGidError: any = null;
 
-      for (const id of candidateIds.slice(0, 5)) {
+      for (const id of candidateIds.slice(0, 6)) {
+        let hasOriginalYantekGid = false;
         try {
           const checkMeta = await getSpreadsheetMetadata(accessToken, id);
           if (isLogistikSpreadsheetTitle(checkMeta.title)) {
             continue;
           }
-          const hasOriginalYantekGid = checkMeta.sheets.some(
+          hasOriginalYantekGid = checkMeta.sheets.some(
             (s) => s.sheetId === YANTEK_SHEET_GID
           );
           const syncedMeta = await ensureAndFormatTeknikSinjaiSheets(
@@ -4681,9 +4837,19 @@ export async function syncYantekReportsToAllTeknikSheets(
           if (!primaryMeta || hasOriginalYantekGid) {
             primaryMeta = syncedMeta;
           }
+          if (hasOriginalYantekGid) {
+            targetGidError = null;
+          }
         } catch (err) {
           lastError = err;
+          if (hasOriginalYantekGid) {
+            targetGidError = err;
+          }
         }
+      }
+
+      if (targetGidError && !primaryMeta?.sheets.some((s) => s.sheetId === YANTEK_SHEET_GID)) {
+        throw targetGidError;
       }
 
       if (primaryMeta) {
@@ -4695,6 +4861,7 @@ export async function syncYantekReportsToAllTeknikSheets(
       }
 
       throw (
+        targetGidError ||
         lastError ||
         new Error('Gagal menyinkronkan laporan ke Google Spreadsheet TEKNIK SINJAI.')
       );
@@ -4766,17 +4933,17 @@ export async function syncHvbReportsToAllTeknikSheets(
       );
 
       const candidateIds: string[] = [];
-      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
-        if (!candidateIds.includes(knownId)) {
-          candidateIds.push(knownId);
-        }
-      }
       if (preferredSpreadsheetId && !candidateIds.includes(preferredSpreadsheetId)) {
         candidateIds.push(preferredSpreadsheetId);
       }
       for (const f of exactMatches) {
         if (!candidateIds.includes(f.id)) {
           candidateIds.push(f.id);
+        }
+      }
+      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+        if (!candidateIds.includes(knownId)) {
+          candidateIds.push(knownId);
         }
       }
       for (const f of matchingDriveFiles) {
@@ -4804,14 +4971,16 @@ export async function syncHvbReportsToAllTeknikSheets(
       let primaryMeta: SpreadsheetMetadata | null = null;
       let syncedCount = 0;
       let lastError: any = null;
+      let targetGidError: any = null;
 
-      for (const id of candidateIds.slice(0, 5)) {
+      for (const id of candidateIds.slice(0, 6)) {
+        let hasHvbGid = false;
         try {
           const checkMeta = await getSpreadsheetMetadata(accessToken, id);
           if (isLogistikSpreadsheetTitle(checkMeta.title)) {
             continue;
           }
-          const hasHvbGid = checkMeta.sheets.some((s) => s.sheetId === HVB_SHEET_GID);
+          hasHvbGid = checkMeta.sheets.some((s) => s.sheetId === HVB_SHEET_GID);
           const syncedMeta = await ensureAndFormatTeknikSinjaiSheets(
             accessToken,
             id,
@@ -4823,9 +4992,19 @@ export async function syncHvbReportsToAllTeknikSheets(
           if (!primaryMeta || hasHvbGid) {
             primaryMeta = syncedMeta;
           }
+          if (hasHvbGid) {
+            targetGidError = null;
+          }
         } catch (err) {
           lastError = err;
+          if (hasHvbGid) {
+            targetGidError = err;
+          }
         }
+      }
+
+      if (targetGidError && !primaryMeta?.sheets.some((s) => s.sheetId === HVB_SHEET_GID)) {
+        throw targetGidError;
       }
 
       if (primaryMeta) {
@@ -4837,6 +5016,7 @@ export async function syncHvbReportsToAllTeknikSheets(
       }
 
       throw (
+        targetGidError ||
         lastError ||
         new Error('Gagal menyinkronkan laporan HVB ke Google Spreadsheet TEKNIK SINJAI.')
       );
@@ -4887,17 +5067,17 @@ export async function syncUsulanReportsToAllTeknikSheets(
       );
 
       const candidateIds: string[] = [];
-      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
-        if (!candidateIds.includes(knownId)) {
-          candidateIds.push(knownId);
-        }
-      }
       if (preferredSpreadsheetId && !candidateIds.includes(preferredSpreadsheetId)) {
         candidateIds.push(preferredSpreadsheetId);
       }
       for (const f of exactMatches) {
         if (!candidateIds.includes(f.id)) {
           candidateIds.push(f.id);
+        }
+      }
+      for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+        if (!candidateIds.includes(knownId)) {
+          candidateIds.push(knownId);
         }
       }
       for (const f of matchingDriveFiles) {
@@ -4925,14 +5105,16 @@ export async function syncUsulanReportsToAllTeknikSheets(
       let primaryMeta: SpreadsheetMetadata | null = null;
       let syncedCount = 0;
       let lastError: any = null;
+      let targetGidError: any = null;
 
-      for (const id of candidateIds.slice(0, 5)) {
+      for (const id of candidateIds.slice(0, 6)) {
+        let hasUsulanGid = false;
         try {
           const checkMeta = await getSpreadsheetMetadata(accessToken, id);
           if (isLogistikSpreadsheetTitle(checkMeta.title)) {
             continue;
           }
-          const hasUsulanGid = checkMeta.sheets.some((s) => s.sheetId === USULAN_SHEET_GID);
+          hasUsulanGid = checkMeta.sheets.some((s) => s.sheetId === USULAN_SHEET_GID);
           const syncedMeta = await ensureAndFormatTeknikSinjaiSheets(
             accessToken,
             id,
@@ -4950,9 +5132,19 @@ export async function syncUsulanReportsToAllTeknikSheets(
           if (!primaryMeta || hasUsulanGid) {
             primaryMeta = syncedMeta;
           }
+          if (hasUsulanGid) {
+            targetGidError = null;
+          }
         } catch (err) {
           lastError = err;
+          if (hasUsulanGid) {
+            targetGidError = err;
+          }
         }
+      }
+
+      if (targetGidError && !primaryMeta?.sheets.some((s) => s.sheetId === USULAN_SHEET_GID)) {
+        throw targetGidError;
       }
 
       if (primaryMeta) {
@@ -4964,6 +5156,7 @@ export async function syncUsulanReportsToAllTeknikSheets(
       }
 
       throw (
+        targetGidError ||
         lastError ||
         new Error('Gagal menyinkronkan data Usulan ULP ke Google Spreadsheet TEKNIK SINJAI.')
       );
@@ -5117,7 +5310,7 @@ export async function createNewTeknikSinjaiGoogleSheet(
             title: 'YANTEK',
             gridProperties: {
               rowCount: 1500,
-              columnCount: Math.max(YANTEK_SHEET_HEADERS.length, 18),
+              columnCount: Math.max(YANTEK_SHEET_HEADERS.length, 19),
               frozenRowCount: 1,
             },
           },
@@ -5128,7 +5321,7 @@ export async function createNewTeknikSinjaiGoogleSheet(
             title: 'HVB',
             gridProperties: {
               rowCount: 1500,
-              columnCount: Math.max(HVB_SHEET_HEADERS.length, 16),
+              columnCount: Math.max(HVB_SHEET_HEADERS.length, 17),
               frozenRowCount: 1,
             },
           },
@@ -5214,6 +5407,10 @@ export const TRAFO_SHEET_HEADERS = [
   'BERAT TOTAL (KG)',
   'PENGAWAS PEKERJAAN',
   'NIP PENGAWAS',
+  'TEAM LEADER TEKNIK',
+  'NIP TEAM LEADER TEKNIK',
+  'MANAJER ULP SINJAI',
+  'NIP MANAJER ULP SINJAI',
   'STATUS',
 ];
 
@@ -5249,6 +5446,10 @@ export function trafoRecordToSheetRow(rec: TrafoManagementRecord): string[] {
     String(rec.trafoBaru?.beratTotal ?? 0),
     rec.namaPengawas || '-',
     rec.nipPengawas || '-',
+    rec.namaTeamLeaderTeknik || '-',
+    rec.nipTeamLeaderTeknik || '-',
+    rec.namaManajerUlp || '-',
+    rec.nipManajerUlp || '-',
     rec.statusApproval || 'PENDING',
   ];
 }
@@ -5281,7 +5482,9 @@ function mapTrafoRecordToCustomHeaders(
     if (h.includes('BERITA ACARA') || h.includes('NO BA') || h.includes('NOMOR LAPORAN') || h === 'NOMOR') {
       return rec.nomorLaporan;
     }
-    if (h.includes('UNIT') || h.includes('ULP')) return rec.unitPelaksana;
+    if (h.includes('UNIT') || (h.includes('ULP') && !h.includes('MANAJER'))) {
+      return rec.unitPelaksana;
+    }
     if (h.includes('ID GARDU') || h.includes('KODE GARDU') || h === 'TRAFO' || h === 'GARDU') {
       return rec.garduId;
     }
@@ -5316,6 +5519,20 @@ function mapTrafoRecordToCustomHeaders(
     if (h.includes('ARUS') && h.includes('SEKUNDER')) return String(rec.trafoBaru?.arusSekunder ?? 0);
     if (h.includes('VOLUME') || h.includes('VOL')) return String(rec.trafoBaru?.volumeMinyak ?? '-');
     if (h.includes('BERAT')) return String(rec.trafoBaru?.beratTotal ?? 0);
+    if (h.includes('TANDA TANGAN') || h === 'TTD') return '';
+    if (h.includes('TEAM LEADER') && h.includes('NIP')) {
+      return rec.nipTeamLeaderTeknik || '-';
+    }
+    if (h.includes('TEAM LEADER')) {
+      return rec.namaTeamLeaderTeknik || '-';
+    }
+    if (h.includes('MANAJER') && h.includes('NIP')) {
+      return rec.nipManajerUlp || '-';
+    }
+    if (h.includes('MANAJER')) {
+      return rec.namaManajerUlp || '-';
+    }
+    if (h.includes('PENGAWAS') && h.includes('NIP')) return rec.nipPengawas || '-';
     if (h.includes('PENGAWAS') || h.includes('PETUGAS')) return rec.namaPengawas || '-';
     if (h.includes('NIP')) return rec.nipPengawas || '-';
     if (h.includes('STATUS')) return rec.statusApproval || 'PENDING';
@@ -5355,7 +5572,7 @@ export async function syncTrafoRecordsToSpreadsheet(
   }
 
   for (const target of targets) {
-    let tab =
+    const tab =
       meta.sheets.find((s) => s.sheetId === target.preferredGid) ||
       meta.sheets.find((s) => s.title === target.defaultTitle) ||
       meta.sheets.find(
@@ -5420,21 +5637,53 @@ export async function syncTrafoRecordsToSpreadsheet(
       );
 
     if (hasCustomExistingHeaders) {
-      // Preserve custom Master Gardu headers & rows; align by column name or append
-      const baColIdx = row1.findIndex((c) => {
+      // Ensure custom headers include Team Leader Teknik & Manajer ULP Sinjai columns and omit Tanda Tangan
+      let activeHeaders = row1.slice();
+      const ttdIdx = activeHeaders.findIndex((c) => {
+        const u = c.toUpperCase();
+        return u.includes('TANDA TANGAN') || u === 'TTD';
+      });
+      const removeTtdCol = ttdIdx >= 0;
+      if (removeTtdCol) {
+        activeHeaders = activeHeaders.filter((_, idx) => idx !== ttdIdx);
+      }
+
+      const requiredApprovalHeaders = [
+        { match: (u: string) => u.includes('PENGAWAS') && !u.includes('NIP'), header: 'PENGAWAS PEKERJAAN' },
+        { match: (u: string) => u.includes('NIP') && u.includes('PENGAWAS'), header: 'NIP PENGAWAS' },
+        { match: (u: string) => u.includes('TEAM LEADER') && !u.includes('NIP'), header: 'TEAM LEADER TEKNIK' },
+        { match: (u: string) => u.includes('TEAM LEADER') && u.includes('NIP'), header: 'NIP TEAM LEADER TEKNIK' },
+        { match: (u: string) => u.includes('MANAJER') && !u.includes('NIP'), header: 'MANAJER ULP SINJAI' },
+        { match: (u: string) => u.includes('MANAJER') && u.includes('NIP'), header: 'NIP MANAJER ULP SINJAI' },
+      ];
+
+      for (const reqCol of requiredApprovalHeaders) {
+        if (!activeHeaders.some((c) => reqCol.match(c.toUpperCase()))) {
+          activeHeaders.push(reqCol.header);
+        }
+      }
+
+      const baColIdx = activeHeaders.findIndex((c) => {
         const u = c.toUpperCase();
         return u.includes('BERITA ACARA') || u.includes('NO BA') || u.includes('NOMOR');
       });
-      const garduColIdx = row1.findIndex((c) => {
+      const garduColIdx = activeHeaders.findIndex((c) => {
         const u = c.toUpperCase();
         return u.includes('ID GARDU') || u === 'GARDU' || u === 'TRAFO';
       });
       const canMapCustom = baColIdx >= 0 || garduColIdx >= 0;
 
-      const updatedRows = existingValues.slice();
+      const updatedRows: string[][] = [
+        canMapCustom ? activeHeaders : TRAFO_SHEET_HEADERS,
+        ...existingValues.slice(1).map((r) => {
+          const clean = (r || []).map((c) => String(c ?? ''));
+          return removeTtdCol ? clean.filter((_, idx) => idx !== ttdIdx) : clean;
+        }),
+      ];
+
       for (const rec of target.rows) {
         const mappedRow = canMapCustom
-          ? mapTrafoRecordToCustomHeaders(row1, rec)
+          ? mapTrafoRecordToCustomHeaders(activeHeaders, rec)
           : trafoRecordToSheetRow(rec);
         const baKey = String(rec.nomorLaporan || '').trim().toUpperCase();
         const garduKey = String(rec.garduId || '').trim().toUpperCase();
@@ -5445,8 +5694,10 @@ export async function syncTrafoRecordsToSpreadsheet(
           const rGardu =
             garduColIdx >= 0 ? String(r[garduColIdx] || '').trim().toUpperCase() : '';
           if (baKey && rBa === baKey) return true;
-          return Boolean(baKey && r.some((cell) => String(cell || '').trim().toUpperCase() === baKey)) ||
-            Boolean(rBa && rBa === baKey && rGardu === garduKey);
+          return (
+            Boolean(baKey && r.some((cell) => String(cell || '').trim().toUpperCase() === baKey)) ||
+            Boolean(rBa && rBa === baKey && rGardu === garduKey)
+          );
         });
 
         if (existingIdx > 0) {
@@ -5473,17 +5724,31 @@ export async function syncTrafoRecordsToSpreadsheet(
         }
       );
     } else {
+      const isLegacy31Header =
+        row1.length >= 30 &&
+        row1[28]?.toUpperCase() === 'PENGAWAS PEKERJAAN' &&
+        row1[30]?.toUpperCase() === 'STATUS';
+
       const existingRowsMap = new Map<string, string[]>();
       for (let i = 1; i < existingValues.length; i++) {
-        const row = existingValues[i];
-        if (!row || row.every((c) => !String(c || '').trim())) continue;
-        const baKey = String(row[4] || '').trim().toUpperCase();
-        const garduKey = String(row[6] || '').trim().toUpperCase();
+        const rawRow = existingValues[i];
+        if (!rawRow || rawRow.every((c) => !String(c || '').trim())) continue;
+        let normalizedRow = rawRow.map((c) => String(c ?? ''));
+        if (isLegacy31Header && normalizedRow.length <= 31) {
+          const oldStatus = normalizedRow[30] || 'PENDING';
+          normalizedRow = [
+            ...normalizedRow.slice(0, 30),
+            '-',
+            '-',
+            '-',
+            '-',
+            oldStatus,
+          ];
+        }
+        const baKey = String(normalizedRow[4] || '').trim().toUpperCase();
+        const garduKey = String(normalizedRow[6] || '').trim().toUpperCase();
         if (baKey || garduKey) {
-          existingRowsMap.set(
-            `${baKey}|${garduKey}`,
-            row.map((c) => String(c ?? ''))
-          );
+          existingRowsMap.set(`${baKey}|${garduKey}`, normalizedRow);
         }
       }
 
@@ -5631,6 +5896,435 @@ export async function syncTrafoRecordsToAllTeknikSheets(
     )
   );
 }
+
+// ============================================================================
+// PEMBACAAN SHEET "MASTER GARDU" (gid=1618656994) DARI SPREADSHEET "DATA TEKNIK SINJAI"
+// ============================================================================
+export const DATA_GARDU_SHEET_GID = 1618656994;
+export const DATA_GARDU_SHEET_STORAGE_KEY = 'simlog_sinjai_data_gardu_sheet_v1';
+export const DATA_GARDU_CACHE_STORAGE_KEY = 'simlog_sinjai_data_gardu_cache_v2';
+
+export function getStoredDataGarduSnapshot(): DataGarduSheetSnapshot | null {
+  try {
+    const raw = localStorage.getItem(DATA_GARDU_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DataGarduSheetSnapshot;
+    if (parsed && Array.isArray(parsed.rows)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredDataGarduSnapshot(snapshot: DataGarduSheetSnapshot): void {
+  try {
+    localStorage.setItem(DATA_GARDU_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    localStorage.setItem(
+      DATA_GARDU_SHEET_STORAGE_KEY,
+      JSON.stringify({
+        spreadsheetId: snapshot.spreadsheetId,
+        title: snapshot.spreadsheetTitle,
+        spreadsheetUrl: snapshot.spreadsheetUrl,
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatWitaTimestampNow(): string {
+  const now = new Date();
+  const dateStr = now.toLocaleDateString('id-ID', {
+    timeZone: 'Asia/Makassar',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+  const timeStr = now.toLocaleTimeString('id-ID', {
+    timeZone: 'Asia/Makassar',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  return `${dateStr} ${timeStr} WITA`;
+}
+
+export function findAllDataTeknikSinjaiSpreadsheets(
+  files: DriveSpreadsheetFile[]
+): DriveSpreadsheetFile[] {
+  const candidates = files.filter((f) => !isLogistikSpreadsheetTitle(f.name));
+  const exactDataTeknik = candidates.filter(
+    (f) => normalizeSpreadsheetName(f.name) === 'DATA TEKNIK SINJAI'
+  );
+  const partialDataTeknik = candidates.filter((f) => {
+    const n = normalizeSpreadsheetName(f.name);
+    return (
+      n !== 'DATA TEKNIK SINJAI' &&
+      (n.includes('DATA TEKNIK SINJAI') || n.includes('DATA TEKNIK'))
+    );
+  });
+  const teknikFiles = findAllTeknikSinjaiSpreadsheets(candidates);
+  const masterGarduFiles = findAllMasterGarduOrTrafoSpreadsheets(candidates);
+
+  const combined = [
+    ...exactDataTeknik,
+    ...partialDataTeknik,
+    ...teknikFiles,
+    ...masterGarduFiles,
+  ];
+  const seen = new Set<string>();
+  return combined.filter((f) => {
+    if (!f?.id || seen.has(f.id)) return false;
+    seen.add(f.id);
+    return true;
+  });
+}
+
+function isMasterGarduHeaderRow(row: string[]): boolean {
+  const f = String(row[5] || '').trim().toUpperCase();
+  const k = String(row[10] || '').trim().toUpperCase();
+  const l = String(row[11] || '').trim().toUpperCase();
+  const m = String(row[12] || '').trim().toUpperCase();
+  const o = String(row[14] || '').trim().toUpperCase();
+  const p = String(row[15] || '').trim().toUpperCase();
+  const q = String(row[16] || '').trim().toUpperCase();
+  const r = String(row[17] || '').trim().toUpperCase();
+  const s = String(row[18] || '').trim().toUpperCase();
+  const t = String(row[19] || '').trim().toUpperCase();
+  const w = String(row[22] || '').trim().toUpperCase();
+  const aa = String(row[26] || '').trim().toUpperCase();
+  const ad = String(row[29] || '').trim().toUpperCase();
+
+  return (
+    f.includes('KONSTRUKSI') ||
+    k.includes('PENYULANG') ||
+    l.includes('KEYPOINT') ||
+    m.includes('SEGMENT') ||
+    o.includes('KVA') ||
+    p.includes('FASA') ||
+    q.includes('TANGGAL') ||
+    q.includes('PENGUKURAN') ||
+    r.includes('TANGGAL') ||
+    r.includes('PENGUKURAN') ||
+    s === 'R' ||
+    t === 'S' ||
+    w.includes('TEGANGAN') ||
+    w.includes('L-N') ||
+    w.includes('P-N') ||
+    aa.includes('BEBAN') ||
+    ad.includes('PETUGAS')
+  );
+}
+
+function pickBottomHeaderLabel(
+  headerRows: string[][],
+  colIndex: number,
+  fallback: string
+): string {
+  for (let r = headerRows.length - 1; r >= 0; r--) {
+    const val = String(headerRows[r]?.[colIndex] || '').trim();
+    if (val) return val;
+  }
+  return fallback;
+}
+
+export async function readDataGarduTabFromSpreadsheet(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<DataGarduSheetSnapshot> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId, true);
+  if (isLogistikSpreadsheetTitle(meta.title)) {
+    throw new Error(
+      `Spreadsheet "${meta.title}" adalah file Logistik, bukan DATA TEKNIK SINJAI.`
+    );
+  }
+
+  const targetTab =
+    meta.sheets.find((s) => s.sheetId === DATA_GARDU_SHEET_GID) ||
+    meta.sheets.find((s) => normalizeTrafoTabTitle(s.title) === 'MASTER GARDU') ||
+    meta.sheets.find((s) => normalizeTrafoTabTitle(s.title).includes('MASTER GARDU'));
+
+  if (!targetTab) {
+    throw new Error(
+      `Sheet "MASTER GARDU" (gid=${DATA_GARDU_SHEET_GID}) tidak ditemukan di spreadsheet "${meta.title}".`
+    );
+  }
+
+  const range = encodeURIComponent(quoteSheetRange(targetTab.title, 'A:AD'));
+  const res = await sheetsFetchWithRetry(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await extractGoogleApiError(
+        res,
+        `Gagal membaca Sheet "${targetTab.title}" dari "${meta.title}"`
+      )
+    );
+  }
+
+  const data = await res.json().catch(() => ({}));
+  const rawRows: string[][] = Array.isArray(data.values) ? data.values : [];
+
+  let lastHeaderIdx = -1;
+  const maxHeaderScan = Math.min(rawRows.length, 6);
+  for (let i = 0; i < maxHeaderScan; i++) {
+    if (isMasterGarduHeaderRow(rawRows[i] || [])) {
+      lastHeaderIdx = i;
+    }
+  }
+
+  const dataStartIdx = lastHeaderIdx >= 0 ? lastHeaderIdx + 1 : rawRows.length > 0 ? 1 : 0;
+  const headerSlice =
+    lastHeaderIdx >= 0
+      ? rawRows.slice(0, lastHeaderIdx + 1)
+      : rawRows.length > 0
+      ? [rawRows[0]]
+      : [];
+
+  // Optional ID / Nama Gardu detection in columns A..J (0..9)
+  let kodeGarduCol = -1;
+  let namaGarduCol = -1;
+  for (let col = 0; col <= 9; col++) {
+    if (col === 5) continue; // Col F is KONSTRUKSI
+    const label = pickBottomHeaderLabel(headerSlice, col, '').toUpperCase();
+    if (!label) continue;
+    if (
+      kodeGarduCol < 0 &&
+      (label.includes('ID GARDU') ||
+        label.includes('KODE GARDU') ||
+        label.includes('NO GARDU') ||
+        label.includes('NO. GARDU') ||
+        label === 'GARDU')
+    ) {
+      kodeGarduCol = col;
+    } else if (
+      namaGarduCol < 0 &&
+      (label.includes('NAMA GARDU') || label === 'NAMA')
+    ) {
+      namaGarduCol = col;
+    }
+  }
+
+  const headers: DataGarduSheetHeaders = {
+    teganganW: pickBottomHeaderLabel(headerSlice, 22, 'Tegangan 1'),
+    teganganX: pickBottomHeaderLabel(headerSlice, 23, 'Tegangan 2'),
+    bebanAA: pickBottomHeaderLabel(headerSlice, 26, 'Beban %'),
+    bebanAB: pickBottomHeaderLabel(headerSlice, 27, 'Beban KVA'),
+    bebanAC: pickBottomHeaderLabel(headerSlice, 28, 'Status Beban'),
+  };
+
+  const rows: DataGarduSheetRow[] = [];
+  for (let i = dataStartIdx; i < rawRows.length; i++) {
+    const r = rawRows[i] || [];
+    const cell = (idx: number) => String(r[idx] ?? '').trim();
+
+    const konstruksi = cell(5); // F
+    const penyulang = cell(10); // K
+    const keypoint = cell(11); // L
+    const segment = cell(12); // M
+    const kvaTrafo = cell(14); // O
+    const fasaTrafo = cell(15); // P
+    const tanggalPengukuranTerakhir = cell(16); // Q
+    const arusR = cell(18); // S
+    const arusS = cell(19); // T
+    const arusT = cell(20); // U
+    const arusN = cell(21); // V
+    const teganganW = cell(22); // W
+    const teganganX = cell(23); // X
+    const bebanAA = cell(26); // AA
+    const bebanAB = cell(27); // AB
+    const bebanAC = cell(28); // AC
+    const petugasPenginput = cell(29); // AD
+
+    let kodeGardu = kodeGarduCol >= 0 ? cell(kodeGarduCol) : '';
+    if (!kodeGardu) {
+      for (let col = 0; col <= 4; col++) {
+        const v = cell(col);
+        if (/^BS\d+/i.test(v)) {
+          kodeGardu = v;
+          break;
+        }
+      }
+    }
+    const namaGardu = namaGarduCol >= 0 ? cell(namaGarduCol) : '';
+
+    const hasAnyValue = [
+      kodeGardu,
+      namaGardu,
+      konstruksi,
+      penyulang,
+      keypoint,
+      segment,
+      kvaTrafo,
+      fasaTrafo,
+      tanggalPengukuranTerakhir,
+      arusR,
+      arusS,
+      arusT,
+      arusN,
+      teganganW,
+      teganganX,
+      bebanAA,
+      bebanAB,
+      bebanAC,
+      petugasPenginput,
+    ].some((v) => v.length > 0);
+
+    if (!hasAnyValue) continue;
+
+    rows.push({
+      rowNumber: i + 1,
+      ...(kodeGardu ? { kodeGardu } : {}),
+      ...(namaGardu ? { namaGardu } : {}),
+      konstruksi,
+      penyulang,
+      keypoint,
+      segment,
+      kvaTrafo,
+      fasaTrafo,
+      tanggalPengukuranTerakhir,
+      arusR,
+      arusS,
+      arusT,
+      arusN,
+      teganganW,
+      teganganX,
+      bebanAA,
+      bebanAB,
+      bebanAC,
+      petugasPenginput,
+    });
+  }
+
+  const snapshot: DataGarduSheetSnapshot = {
+    spreadsheetId: meta.spreadsheetId,
+    spreadsheetTitle: meta.title,
+    spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${meta.spreadsheetId}/edit#gid=${targetTab.sheetId}`,
+    sheetTitle: targetTab.title,
+    sheetGid: targetTab.sheetId,
+    lastSyncedAt: formatWitaTimestampNow(),
+    headers,
+    rows,
+  };
+
+  saveStoredDataGarduSnapshot(snapshot);
+  return snapshot;
+}
+
+export async function syncAndReadDataGarduFromGoogleSheet(
+  accessToken: string,
+  preferredSpreadsheetUrlOrId?: string
+): Promise<DataGarduSheetSnapshot> {
+  const explicitId = preferredSpreadsheetUrlOrId
+    ? extractSpreadsheetId(preferredSpreadsheetUrlOrId)
+    : null;
+
+  if (preferredSpreadsheetUrlOrId && !explicitId) {
+    throw new Error(
+      'URL atau ID Google Spreadsheet DATA TEKNIK SINJAI tidak valid.'
+    );
+  }
+
+  if (explicitId) {
+    return readDataGarduTabFromSpreadsheet(accessToken, explicitId);
+  }
+
+  let savedDataGarduId: string | null = null;
+  let savedTrafoId: string | null = null;
+  let savedTeknikId: string | null = null;
+  try {
+    const rawDg = localStorage.getItem(DATA_GARDU_SHEET_STORAGE_KEY);
+    if (rawDg) {
+      savedDataGarduId = JSON.parse(rawDg)?.spreadsheetId || null;
+    }
+    const rawTrafo = localStorage.getItem(TRAFO_SPREADSHEET_STORAGE_KEY);
+    if (rawTrafo) {
+      savedTrafoId = JSON.parse(rawTrafo)?.spreadsheetId || null;
+    }
+    const rawTeknik = localStorage.getItem('simlog_sinjai_teknik_sheet_v1');
+    if (rawTeknik) {
+      savedTeknikId = JSON.parse(rawTeknik)?.spreadsheetId || null;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  let files: DriveSpreadsheetFile[] = [];
+  try {
+    files = await listDriveSpreadsheets(accessToken, true);
+  } catch {
+    // Fallback to known spreadsheet IDs
+  }
+
+  const matchedDriveFiles = findAllDataTeknikSinjaiSpreadsheets(files);
+
+  const candidateIds: string[] = [];
+  const pushUnique = (id: string | null | undefined) => {
+    if (id && !candidateIds.includes(id)) {
+      candidateIds.push(id);
+    }
+  };
+
+  pushUnique(savedDataGarduId);
+  for (const f of matchedDriveFiles) {
+    pushUnique(f.id);
+  }
+  pushUnique(savedTrafoId);
+  pushUnique(savedTeknikId);
+  for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+    pushUnique(knownId);
+  }
+
+  // First pass: prefer spreadsheets containing exact gid=1618656994
+  const matchedMetaFallbackIds: string[] = [];
+  let lastError: any = null;
+
+  for (const id of candidateIds.slice(0, 12)) {
+    try {
+      const meta = await getSpreadsheetMetadata(accessToken, id, true);
+      if (isLogistikSpreadsheetTitle(meta.title)) continue;
+      const exactGidTab = meta.sheets.find((s) => s.sheetId === DATA_GARDU_SHEET_GID);
+      if (exactGidTab) {
+        return await readDataGarduTabFromSpreadsheet(accessToken, id);
+      }
+      const hasMasterGarduTab = meta.sheets.some(
+        (s) =>
+          normalizeTrafoTabTitle(s.title) === 'MASTER GARDU' ||
+          normalizeTrafoTabTitle(s.title).includes('MASTER GARDU')
+      );
+      if (hasMasterGarduTab) {
+        matchedMetaFallbackIds.push(id);
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  for (const id of matchedMetaFallbackIds) {
+    try {
+      return await readDataGarduTabFromSpreadsheet(accessToken, id);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw (
+    lastError ||
+    new Error(
+      `Spreadsheet "DATA TEKNIK SINJAI" dengan Sheet "MASTER GARDU" (gid=${DATA_GARDU_SHEET_GID}) belum ditemukan di Google Drive akun ini. Silakan tempel link Spreadsheet "DATA TEKNIK SINJAI" pada kolom Tautkan URL Sheet.`
+    )
+  );
+}
+
 
 
 

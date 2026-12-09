@@ -216,7 +216,7 @@ export interface TrafoManagementRecord {
   tanggal: string;
   timestampLaporan: string;
   jenisPekerjaan: TrafoRecordType;
-  sumberMenu: 'YANTEK' | 'HVB';
+  sumberMenu: 'YANTEK' | 'HVB' | 'MASTER GARDU';
   unitPelaksana: string;
   garduId: string;
   namaGardu: string;
@@ -231,6 +231,10 @@ export interface TrafoManagementRecord {
   trafoBaru: TrafoData;
   namaPengawas: string;
   nipPengawas: string;
+  namaTeamLeaderTeknik?: string;
+  nipTeamLeaderTeknik?: string;
+  namaManajerUlp?: string;
+  nipManajerUlp?: string;
   tandaTanganPengawasUrl?: string;
   fotoNameplateLamaUrl?: string;
   fotoNameplateBaruUrl?: string;
@@ -266,3 +270,46 @@ export interface UsulanUlpReport {
   fotoLinks: UsulanUlpUploadedFile[];
   statusUsulan?: string;
 }
+
+export interface DataGarduSheetHeaders {
+  teganganW: string;
+  teganganX: string;
+  bebanAA: string;
+  bebanAB: string;
+  bebanAC: string;
+}
+
+export interface DataGarduSheetRow {
+  rowNumber: number;
+  kodeGardu?: string;
+  namaGardu?: string;
+  konstruksi: string; // Col F
+  penyulang: string; // Col K
+  keypoint: string; // Col L
+  segment: string; // Col M
+  kvaTrafo: string; // Col O
+  fasaTrafo: string; // Col P
+  tanggalPengukuranTerakhir: string; // Col R
+  arusR: string; // Col S
+  arusS: string; // Col T
+  arusT: string; // Col U
+  arusN: string; // Col V
+  teganganW: string; // Col W
+  teganganX: string; // Col X
+  bebanAA: string; // Col AA
+  bebanAB: string; // Col AB
+  bebanAC: string; // Col AC
+  petugasPenginput: string; // Col AD
+}
+
+export interface DataGarduSheetSnapshot {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  spreadsheetUrl: string;
+  sheetTitle: string;
+  sheetGid: number;
+  lastSyncedAt: string;
+  headers: DataGarduSheetHeaders;
+  rows: DataGarduSheetRow[];
+}
+

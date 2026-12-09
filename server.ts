@@ -348,7 +348,7 @@ function escapeCsvCell(val: string | number): string {
 
 function buildYantekCsvContent(reports: YantekRealisasiReport[]): string {
   const header =
-    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (UNIT),NAMA PETUGAS,PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,JUMLAH REALISASI WO,JUMLAH REALISASI P0,TEMUAN BUTUH PADAM,REALISASI PEMELIHARAAN (KMS),REALISASI PANJANG RUTE (KMS),STATUS LAPORAN';
+    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (UNIT),NAMA PETUGAS,PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,JUMLAH REALISASI WO,JUMLAH REALISASI P0,TEMUAN BUTUH PADAM,REALISASI PEMELIHARAAN (KMS),REALISASI PANJANG RUTE (KMS),STATUS SEGMENT,STATUS LAPORAN';
   const lines = [header];
   for (const r of reports) {
     const items =
@@ -362,7 +362,7 @@ function buildYantekCsvContent(reports: YantekRealisasiReport[]): string {
       r.panjangRealisasiRuteKms !== undefined
         ? formatKmsDistance(r.panjangRealisasiRuteKms)
         : '-';
-    const statusLaporan = r.statusSegment || 'SELESAI';
+    const statusSegmentText = r.statusSegment || '-';
 
     for (const item of items) {
       lines.push(
@@ -384,7 +384,8 @@ function buildYantekCsvContent(reports: YantekRealisasiReport[]): string {
           escapeCsvCell(r.temuanButuhPadam ?? 0),
           escapeCsvCell(formatPemeliharaanKms(realisasiPemeliharaanKms)),
           escapeCsvCell(formattedRuteKms),
-          escapeCsvCell(statusLaporan),
+          escapeCsvCell(statusSegmentText),
+          'SELESAI',
         ].join(',')
       );
     }
@@ -406,7 +407,7 @@ function buildHvbCsvContent(
   evidenList: HvbEvidenRecord[] = []
 ): string {
   const header =
-    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (HVB),PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,REALISASI PEMELIHARAAN (KMS),KETERANGAN EVIDEN,LINK FOLDER EVIDEN,REALISASI PANJANG RUTE (KMS),STATUS LAPORAN';
+    'WAKTU LAPORAN,TANGGAL REALISASI,TIM PELAKSANA (HVB),PENYULANG,KEYPOINT,SEGMENT PEKERJAAN,PANJANG KMS,DETAIL PEKERJAAN,VOLUME PEKERJAAN,TITIK KOORDINAT AWAL,TITIK KOORDINAT AKHIR,REALISASI PEMELIHARAAN (KMS),KETERANGAN EVIDEN,LINK FOLDER EVIDEN,REALISASI PANJANG RUTE (KMS),STATUS SEGMENT,STATUS LAPORAN';
 
   const folderUrlByDate = new Map<string, string>();
   const keteranganByDateAndDetail = new Map<string, string[]>();
@@ -442,7 +443,7 @@ function buildHvbCsvContent(
       r.panjangRealisasiRuteKms !== undefined
         ? formatKmsDistance(r.panjangRealisasiRuteKms)
         : '-';
-    const statusLaporan = r.statusSegment || 'SELESAI';
+    const statusSegmentText = r.statusSegment || '-';
     const dKey = normalizeCsvDateKey(r.tanggalLaporan);
 
     for (const item of items) {
@@ -468,7 +469,8 @@ function buildHvbCsvContent(
         notes.join(' | '),
         '',
         formattedRuteKms,
-        statusLaporan,
+        statusSegmentText,
+        'SELESAI',
       ]);
     }
   }
@@ -496,6 +498,7 @@ function buildHvbCsvContent(
       '0',
       notes.join(' | '),
       '',
+      '-',
       '-',
       'EVIDEN DIUPLOAD',
     ]);
@@ -905,16 +908,6 @@ async function startServer() {
           .join('|') === pekerjaanSig
     );
 
-    if (duplicateExisting) {
-      return res.json({
-        success: true,
-        report: duplicateExisting,
-        reports: warehouseState.yantekReports,
-        message: `Laporan Realisasi Yantek (${duplicateExisting.unitPelaksana} · Segmen ${duplicateExisting.segment}) berhasil disimpan.`,
-      });
-    }
-
-    const pemeliharaanSummary = getRealisasiPemeliharaanDetails(sanitizedPekerjaan);
     const parsedRuteKms = Number(panjangRealisasiRuteKms);
     const safeRuteKms =
       panjangRealisasiRuteKms !== undefined &&
@@ -927,6 +920,29 @@ async function startServer() {
       statusSegment === 'SEGMENT BELUM SELESAI' || statusSegment === 'SEGMENT SELESAI'
         ? statusSegment
         : undefined;
+
+    if (duplicateExisting) {
+      let updatedExisting = false;
+      if (safeRuteKms !== undefined && duplicateExisting.panjangRealisasiRuteKms !== safeRuteKms) {
+        duplicateExisting.panjangRealisasiRuteKms = safeRuteKms;
+        updatedExisting = true;
+      }
+      if (safeStatusSegment && duplicateExisting.statusSegment !== safeStatusSegment) {
+        duplicateExisting.statusSegment = safeStatusSegment;
+        updatedExisting = true;
+      }
+      if (updatedExisting) {
+        saveState(warehouseState);
+      }
+      return res.json({
+        success: true,
+        report: duplicateExisting,
+        reports: warehouseState.yantekReports,
+        message: `Laporan Realisasi Yantek (${duplicateExisting.unitPelaksana} · Segmen ${duplicateExisting.segment}) berhasil disimpan.`,
+      });
+    }
+
+    const pemeliharaanSummary = getRealisasiPemeliharaanDetails(sanitizedPekerjaan);
     const newReport: YantekRealisasiReport = {
       id: `YNTK-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       reportRowNumber: warehouseState.yantekReports.length + 2,
@@ -1067,16 +1083,6 @@ async function startServer() {
           .join('|') === pekerjaanSig
     );
 
-    if (duplicateExisting) {
-      return res.json({
-        success: true,
-        report: duplicateExisting,
-        reports: warehouseState.hvbReports,
-        message: `Laporan Realisasi HVB (${duplicateExisting.unitPelaksana} · Segmen ${duplicateExisting.segment}) berhasil disimpan.`,
-      });
-    }
-
-    const pemeliharaanSummary = getRealisasiPemeliharaanDetails(sanitizedPekerjaan);
     const parsedRuteKms = Number(panjangRealisasiRuteKms);
     const safeRuteKms =
       panjangRealisasiRuteKms !== undefined &&
@@ -1089,6 +1095,29 @@ async function startServer() {
       statusSegment === 'SEGMENT BELUM SELESAI' || statusSegment === 'SEGMENT SELESAI'
         ? statusSegment
         : undefined;
+
+    if (duplicateExisting) {
+      let updatedExisting = false;
+      if (safeRuteKms !== undefined && duplicateExisting.panjangRealisasiRuteKms !== safeRuteKms) {
+        duplicateExisting.panjangRealisasiRuteKms = safeRuteKms;
+        updatedExisting = true;
+      }
+      if (safeStatusSegment && duplicateExisting.statusSegment !== safeStatusSegment) {
+        duplicateExisting.statusSegment = safeStatusSegment;
+        updatedExisting = true;
+      }
+      if (updatedExisting) {
+        saveState(warehouseState);
+      }
+      return res.json({
+        success: true,
+        report: duplicateExisting,
+        reports: warehouseState.hvbReports,
+        message: `Laporan Realisasi HVB (${duplicateExisting.unitPelaksana} · Segmen ${duplicateExisting.segment}) berhasil disimpan.`,
+      });
+    }
+
+    const pemeliharaanSummary = getRealisasiPemeliharaanDetails(sanitizedPekerjaan);
     const newReport: HvbRealisasiReport = {
       id: `HVB-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       reportRowNumber: warehouseState.hvbReports.length + 2,
@@ -1362,7 +1391,12 @@ async function startServer() {
       tanggal: String(payload.tanggal || new Date().toISOString().slice(0, 10)),
       timestampLaporan: String(payload.timestampLaporan || formatNowTimestamp()),
       jenisPekerjaan: payload.jenisPekerjaan === 'SISIP' ? 'SISIP' : 'MUTASI',
-      sumberMenu: payload.sumberMenu === 'HVB' ? 'HVB' : 'YANTEK',
+      sumberMenu:
+        payload.sumberMenu === 'MASTER GARDU'
+          ? 'MASTER GARDU'
+          : payload.sumberMenu === 'HVB'
+          ? 'HVB'
+          : 'YANTEK',
       unitPelaksana: String(payload.unitPelaksana || 'ULP SINJAI'),
       garduId: String(payload.garduId).trim(),
       namaGardu: String(payload.namaGardu).trim(),
@@ -1374,6 +1408,10 @@ async function startServer() {
       trafoBaru: payload.trafoBaru!,
       namaPengawas: String(payload.namaPengawas || '-').trim(),
       nipPengawas: String(payload.nipPengawas || '-').trim(),
+      namaTeamLeaderTeknik: String(payload.namaTeamLeaderTeknik || '-').trim(),
+      nipTeamLeaderTeknik: String(payload.nipTeamLeaderTeknik || '-').trim(),
+      namaManajerUlp: String(payload.namaManajerUlp || '-').trim(),
+      nipManajerUlp: String(payload.nipManajerUlp || '-').trim(),
       tandaTanganPengawasUrl: payload.tandaTanganPengawasUrl,
       fotoNameplateLamaUrl: payload.fotoNameplateLamaUrl,
       fotoNameplateBaruUrl: payload.fotoNameplateBaruUrl,

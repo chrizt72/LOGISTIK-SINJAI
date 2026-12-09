@@ -20,6 +20,7 @@ import {
   ChevronDown,
   Send,
   SlidersHorizontal,
+  UserCheck,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import {
@@ -28,7 +29,6 @@ import {
   TrafoRecordType,
   YantekDatabaseSegment,
 } from '../types/warehouse';
-import { SignaturePad } from './SignaturePad';
 import { CameraScannerModal } from './CameraScannerModal';
 import {
   MANAJEMEN_TRAFO_SHEET_GID,
@@ -50,7 +50,7 @@ import {
 interface TrafoManagementSectionProps {
   mode: 'mutasi' | 'sisip' | 'riwayat';
   onChangeMode: (nextMode: 'mutasi' | 'sisip' | 'riwayat') => void;
-  sourceMenu: 'YANTEK' | 'HVB';
+  sourceMenu: 'YANTEK' | 'HVB' | 'MASTER GARDU';
   segments: YantekDatabaseSegment[];
   unitOptions: readonly string[];
   defaultUnit: string;
@@ -294,10 +294,13 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
   const [isGettingGps, setIsGettingGps] = useState<boolean>(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState<string | null>(null);
 
-  // Empty defaults for Pengawas so officers can type directly without clearing prefill text
+  // Empty defaults for Pengawas, Team Leader Teknik, & Manajer ULP Sinjai
   const [namaPengawas, setNamaPengawas] = useState<string>('');
   const [nipPengawas, setNipPengawas] = useState<string>('');
-  const [sigPengawasUrl, setSigPengawasUrl] = useState<string>('');
+  const [namaTeamLeaderTeknik, setNamaTeamLeaderTeknik] = useState<string>('');
+  const [nipTeamLeaderTeknik, setNipTeamLeaderTeknik] = useState<string>('');
+  const [namaManajerUlp, setNamaManajerUlp] = useState<string>('');
+  const [nipManajerUlp, setNipManajerUlp] = useState<string>('');
 
   // ---------------- FORM MUTASI STATE ----------------
   const [mutasiBaNumber, setMutasiBaNumber] = useState<string>(() =>
@@ -484,7 +487,9 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
           rec.nomorLaporan.toLowerCase().includes(q) ||
           rec.penyulang.toLowerCase().includes(q) ||
           rec.unitPelaksana.toLowerCase().includes(q) ||
-          rec.namaPengawas.toLowerCase().includes(q)
+          rec.namaPengawas.toLowerCase().includes(q) ||
+          (rec.namaTeamLeaderTeknik || '').toLowerCase().includes(q) ||
+          (rec.namaManajerUlp || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -700,7 +705,10 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
     setFoto4(null);
     setNamaPengawas('');
     setNipPengawas('');
-    setSigPengawasUrl('');
+    setNamaTeamLeaderTeknik('');
+    setNipTeamLeaderTeknik('');
+    setNamaManajerUlp('');
+    setNipManajerUlp('');
     setFormWarning(null);
     if (targetType === 'MUTASI') {
       setMutasiBaNumber(generateBaNumber('MUTASI'));
@@ -779,11 +787,6 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
       return;
     }
 
-    if (!sigPengawasUrl) {
-      setFormWarning('Tanda tangan Pengawas Pekerjaan wajib dibuat.');
-      return;
-    }
-
     if (!namaPengawas.trim()) {
       setFormWarning('Nama Lengkap Pengawas Pekerjaan wajib diisi.');
       return;
@@ -829,7 +832,10 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
             trafoBaru: { ...trafoBaru },
             namaPengawas: namaPengawas.trim(),
             nipPengawas: nipPengawas.trim() || '-',
-            tandaTanganPengawasUrl: sigPengawasUrl,
+            namaTeamLeaderTeknik: namaTeamLeaderTeknik.trim() || '-',
+            nipTeamLeaderTeknik: nipTeamLeaderTeknik.trim() || '-',
+            namaManajerUlp: namaManajerUlp.trim() || '-',
+            nipManajerUlp: nipManajerUlp.trim() || '-',
             fotoNameplateLamaUrl: foto1 || undefined,
             fotoNameplateBaruUrl: foto2 || undefined,
             fotoSebelumUrl: foto3 || undefined,
@@ -858,7 +864,10 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
             trafoBaru: { ...trafoSisip },
             namaPengawas: namaPengawas.trim(),
             nipPengawas: nipPengawas.trim() || '-',
-            tandaTanganPengawasUrl: sigPengawasUrl,
+            namaTeamLeaderTeknik: namaTeamLeaderTeknik.trim() || '-',
+            nipTeamLeaderTeknik: nipTeamLeaderTeknik.trim() || '-',
+            namaManajerUlp: namaManajerUlp.trim() || '-',
+            nipManajerUlp: nipManajerUlp.trim() || '-',
             fotoNameplateLamaUrl: foto1 || undefined,
             fotoNameplateBaruUrl: foto2 || undefined,
             fotoSebelumUrl: foto3 || undefined,
@@ -1029,7 +1038,12 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
     const metaRows: [string, string, string, string][] = [
       ['ID Gardu / Tiang', rec.garduId, 'Unit Pelaksana', rec.unitPelaksana],
       ['Nama Gardu', rec.namaGardu, 'Tanggal', rec.tanggal],
-      ['Penyulang', rec.penyulang, 'Sumber Menu', `Realisasi ${rec.sumberMenu}`],
+      [
+        'Penyulang',
+        rec.penyulang,
+        'Sumber Menu',
+        rec.sumberMenu === 'MASTER GARDU' ? 'Master Gardu' : `Realisasi ${rec.sumberMenu}`,
+      ],
       ['Lokasi', rec.lokasi || '-', 'GPS Lat/Lng', `${rec.koordinat.lat}, ${rec.koordinat.lng}`],
     ];
     metaRows.forEach(([l1, v1, l2, v2]) => {
@@ -1044,8 +1058,12 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
     doc.setFont('helvetica', 'bold');
     doc.text('Alasan:', 14, y);
     doc.setFont('helvetica', 'normal');
-    doc.text(doc.splitTextToSize(rec.alasanPenggantian || '-', pageWidth - 46), 44, y);
-    y += 9;
+    const alasanLines = doc.splitTextToSize(
+      rec.alasanPenggantian || '-',
+      pageWidth - 46
+    );
+    doc.text(alasanLines, 44, y);
+    y += Math.max(9, alasanLines.length * 4.5 + 3);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
@@ -1099,21 +1117,64 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
       y += 6;
     });
 
-    y += 8;
-    const sigX = pageWidth - 78;
-    doc.setFont('helvetica', 'normal');
-    doc.text('Pengawas Pekerjaan Lapangan,', sigX, y);
-    if (rec.tandaTanganPengawasUrl) {
-      try {
-        doc.addImage(rec.tandaTanganPengawasUrl, 'PNG', sigX, y + 2, 52, 18);
-      } catch {
-        // Ignore invalid signature data url
-      }
-    }
-    doc.setFont('helvetica', 'bold');
-    doc.text(rec.namaPengawas || '-', sigX, y + 24);
-    doc.setFont('helvetica', 'normal');
-    doc.text(`NIP: ${rec.nipPengawas || '-'}`, sigX, y + 29);
+    const renderApprovalSection = (startY: number) => {
+      let curY = startY;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(15, 23, 42);
+      doc.text('PENANGGUNG JAWAB & PENGESAHAN PEKERJAAN', 14, curY);
+      curY += 4;
+
+      const boxGap = 4;
+      const boxW = (pageWidth - 28 - boxGap * 2) / 3;
+      const boxH = 34;
+
+      const signers = [
+        {
+          role: 'Pengawas Pekerjaan',
+          nama: rec.namaPengawas || '-',
+          nip: rec.nipPengawas || '-',
+        },
+        {
+          role: 'Team Leader Teknik',
+          nama: rec.namaTeamLeaderTeknik || '-',
+          nip: rec.nipTeamLeaderTeknik || '-',
+        },
+        {
+          role: 'Manajer ULP Sinjai',
+          nama: rec.namaManajerUlp || '-',
+          nip: rec.nipManajerUlp || '-',
+        },
+      ];
+
+      signers.forEach((signer, idx) => {
+        const bx = 14 + idx * (boxW + boxGap);
+        doc.setDrawColor(203, 213, 225);
+        doc.setFillColor(248, 250, 252);
+        doc.rect(bx, curY, boxW, boxH, 'FD');
+
+        doc.setFillColor(11, 79, 108);
+        doc.rect(bx, curY, boxW, 7, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.text(signer.role, bx + boxW / 2, curY + 4.8, { align: 'center' });
+
+        doc.setTextColor(15, 23, 42);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.text('Nama :', bx + 3, curY + 13);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.5);
+        const namaLines = doc.splitTextToSize(signer.nama, boxW - 6);
+        doc.text(namaLines.slice(0, 2), bx + 3, curY + 17.5);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text(`NIP : ${signer.nip}`, bx + 3, curY + 30);
+      });
+    };
 
     const photos = [
       { title: isSisip ? 'Nametag Sisip' : 'Nametag Lama', url: rec.fotoNameplateLamaUrl },
@@ -1124,27 +1185,165 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
 
     if (photos.length > 0) {
       doc.addPage();
+      doc.setFillColor(8, 61, 84);
+      doc.rect(14, 12, pageWidth - 28, 10, 'F');
+      doc.setTextColor(255, 255, 255);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(10);
-      doc.text(`DOKUMENTASI FOTO (${rec.nomorLaporan})`, 14, 16);
+      doc.setFontSize(9.5);
+      doc.text(`DOKUMENTASI EVIDEN FOTO (${rec.nomorLaporan})`, 18, 18.5);
+
+      const photoRows = Math.ceil(photos.length / 2);
+      const photoRowHeight = 76;
       photos.forEach((p, idx) => {
         const col = idx % 2;
         const row = Math.floor(idx / 2);
         const px = 14 + col * 93;
-        const py = 24 + row * 95;
+        const py = 27 + row * photoRowHeight;
+        doc.setTextColor(15, 23, 42);
+        doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.5);
         doc.text(p.title, px, py);
         try {
-          doc.addImage(p.url!, 'JPEG', px, py + 3, 86, 72);
+          doc.addImage(p.url!, 'JPEG', px, py + 2.5, 86, 64);
         } catch {
           // Skip invalid photo
         }
       });
+
+      const afterPhotosY = 27 + photoRows * photoRowHeight + 6;
+      if (afterPhotosY + 42 > 282) {
+        doc.addPage();
+        renderApprovalSection(18);
+      } else {
+        renderApprovalSection(afterPhotosY);
+      }
+    } else {
+      renderApprovalSection(y + 10);
     }
 
     const safeFile = `${rec.nomorLaporan.replace(/[^a-zA-Z0-9-_]/g, '_')}.pdf`;
     doc.save(safeFile);
   };
+
+  const renderPenanggungJawabCard = (
+    accent: 'cyan' | 'purple',
+    sectionPrefix: string,
+    targetSheetLabel: string
+  ) => (
+    <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+        <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
+          <UserCheck
+            className={`w-4 h-4 ${
+              accent === 'purple'
+                ? 'text-purple-600 dark:text-purple-400'
+                : 'text-[#0b4f6c] dark:text-[#facc15]'
+            }`}
+          />
+          <span>{sectionPrefix}PENANGGUNG JAWAB &amp; PENGESAHAN PEKERJAAN</span>
+        </div>
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          {targetSheetLabel}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        {/* 1. Pengawas Pekerjaan */}
+        <div className="p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#083d54] dark:text-cyan-300">
+            1. Pengawas Pekerjaan *
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+              Nama Pengawas Pekerjaan *
+            </label>
+            <input
+              type="text"
+              required
+              value={namaPengawas}
+              onChange={(e) => setNamaPengawas(e.target.value)}
+              placeholder="Masukkan nama pengawas..."
+              className="w-full min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+              NIP Pengawas Pekerjaan
+            </label>
+            <input
+              type="text"
+              value={nipPengawas}
+              onChange={(e) => setNipPengawas(e.target.value)}
+              placeholder="Masukkan NIP pengawas..."
+              className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+
+        {/* 2. Team Leader Teknik */}
+        <div className="p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#083d54] dark:text-cyan-300">
+            2. Team Leader Teknik
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+              Nama Team Leader Teknik
+            </label>
+            <input
+              type="text"
+              value={namaTeamLeaderTeknik}
+              onChange={(e) => setNamaTeamLeaderTeknik(e.target.value)}
+              placeholder="Masukkan nama Team Leader Teknik..."
+              className="w-full min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+              NIP Team Leader Teknik
+            </label>
+            <input
+              type="text"
+              value={nipTeamLeaderTeknik}
+              onChange={(e) => setNipTeamLeaderTeknik(e.target.value)}
+              placeholder="Masukkan NIP Team Leader Teknik..."
+              className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+
+        {/* 3. Manajer ULP Sinjai */}
+        <div className="p-3.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#083d54] dark:text-cyan-300">
+            3. Manajer ULP Sinjai
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+              Nama Manajer ULP Sinjai
+            </label>
+            <input
+              type="text"
+              value={namaManajerUlp}
+              onChange={(e) => setNamaManajerUlp(e.target.value)}
+              placeholder="Masukkan nama Manajer ULP Sinjai..."
+              className="w-full min-h-[40px] px-3 py-2 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+              NIP Manajer ULP Sinjai
+            </label>
+            <input
+              type="text"
+              value={nipManajerUlp}
+              onChange={(e) => setNipManajerUlp(e.target.value)}
+              placeholder="Masukkan NIP Manajer ULP Sinjai..."
+              className="w-full min-h-[40px] px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 
   const renderPhotoUploadCard = (
     slot: 1 | 2 | 3 | 4,
@@ -1513,7 +1712,10 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
               Manajemen &amp; Mutasi Trafo Distribusi ULP SINJAI
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Menu terintegrasi Realisasi {sourceMenu} · Sheet{' '}
+              {sourceMenu === 'MASTER GARDU'
+                ? 'Menu Master Gardu ULP Sinjai'
+                : `Menu terintegrasi Realisasi ${sourceMenu}`}{' '}
+              · Sheet{' '}
               <span className="font-mono font-semibold">
                 MANAJEMEN TRAFO (gid={MANAJEMEN_TRAFO_SHEET_GID})
               </span>{' '}
@@ -1964,28 +2166,12 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
             </div>
           </div>
 
-          {/* Card 4: Pengesahan Pengawas */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
-                PENGESAHAN: PENGAWAS PEKERJAAN
-              </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Dikirim ke Sheet MANAJEMEN TRAFO (gid={MANAJEMEN_TRAFO_SHEET_GID})
-              </span>
-            </div>
-
-            <SignaturePad
-              label="Tanda Tangan: Pengawas Pekerjaan"
-              roleDescription="Pengawas Pekerjaan Lapangan ULP SINJAI"
-              initialSignature={sigPengawasUrl}
-              onSave={setSigPengawasUrl}
-              name={namaPengawas}
-              nip={nipPengawas}
-              onNameChange={setNamaPengawas}
-              onNipChange={setNipPengawas}
-            />
-          </div>
+          {/* Card 4: Penanggung Jawab & Pengesahan */}
+          {renderPenanggungJawabCard(
+            'cyan',
+            '',
+            `Dikirim ke Sheet MANAJEMEN TRAFO (gid=${MANAJEMEN_TRAFO_SHEET_GID})`
+          )}
 
           <button
             type="submit"
@@ -2015,7 +2201,7 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
                 Pemasangan Unit Trafo Sisip Distribusi ULP SINJAI
               </h3>
               <p className="text-xs text-purple-100/90 max-w-2xl">
-                Input pemasangan trafo sisipan baru ke jaringan (tanpa pembongkaran trafo lama). Dilengkapi 13 parameter teknis, 4 foto dokumentasi GPS, tanda tangan pengawas, dan sinkron otomatis ke Sheet SISIP TRAFO (gid={SISIP_TRAFO_SHEET_GID}).
+                Input pemasangan trafo sisipan baru ke jaringan (tanpa pembongkaran trafo lama). Dilengkapi 13 parameter teknis, 4 foto dokumentasi GPS, pengesahan penanggung jawab, dan sinkron otomatis ke Sheet SISIP TRAFO (gid={SISIP_TRAFO_SHEET_GID}).
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -2575,28 +2761,12 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
             </div>
           </div>
 
-          {/* Section 4: Pengesahan Pengawas Lapangan */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900 dark:text-white">
-                4. PENGESAHAN: PENGAWAS PEKERJAAN LAPANGAN
-              </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                Otomatis masuk ke Sheet &quot;SISIP TRAFO&quot; (gid=1390013841)
-              </span>
-            </div>
-
-            <SignaturePad
-              label="Tanda Tangan Pengawas Pekerjaan Lapangan"
-              roleDescription="Pengawas Pekerjaan Pemasangan Trafo Sisip ULP SINJAI"
-              initialSignature={sigPengawasUrl}
-              onSave={setSigPengawasUrl}
-              name={namaPengawas}
-              nip={nipPengawas}
-              onNameChange={setNamaPengawas}
-              onNipChange={setNipPengawas}
-            />
-          </div>
+          {/* Section 4: Penanggung Jawab & Pengesahan Pekerjaan */}
+          {renderPenanggungJawabCard(
+            'purple',
+            '4. ',
+            `Otomatis masuk ke Sheet "SISIP TRAFO" (gid=${SISIP_TRAFO_SHEET_GID})`
+          )}
 
           <button
             type="submit"
@@ -2856,8 +3026,10 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-[10px] font-extrabold uppercase text-[#ea580c]">
-                  {selectedDetailRecord.jenisPekerjaan} TRAFO · Realisasi{' '}
-                  {selectedDetailRecord.sumberMenu}
+                  {selectedDetailRecord.jenisPekerjaan} TRAFO ·{' '}
+                  {selectedDetailRecord.sumberMenu === 'MASTER GARDU'
+                    ? 'Master Gardu'
+                    : `Realisasi ${selectedDetailRecord.sumberMenu}`}
                 </span>
                 <h4 className="text-base font-extrabold text-slate-900 dark:text-white">
                   {selectedDetailRecord.garduId} — {selectedDetailRecord.namaGardu}
@@ -2905,8 +3077,25 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
                 </strong>
               </div>
               <div>
-                <span className="text-[10px] text-slate-500 block">Pengawas</span>
+                <span className="text-[10px] text-slate-500 block">Pengawas Pekerjaan</span>
                 <strong>{selectedDetailRecord.namaPengawas}</strong>
+                <span className="block text-[10px] font-mono text-slate-500">
+                  NIP: {selectedDetailRecord.nipPengawas || '-'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 block">Team Leader Teknik</span>
+                <strong>{selectedDetailRecord.namaTeamLeaderTeknik || '-'}</strong>
+                <span className="block text-[10px] font-mono text-slate-500">
+                  NIP: {selectedDetailRecord.nipTeamLeaderTeknik || '-'}
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-500 block">Manajer ULP Sinjai</span>
+                <strong>{selectedDetailRecord.namaManajerUlp || '-'}</strong>
+                <span className="block text-[10px] font-mono text-slate-500">
+                  NIP: {selectedDetailRecord.nipManajerUlp || '-'}
+                </span>
               </div>
             </div>
 

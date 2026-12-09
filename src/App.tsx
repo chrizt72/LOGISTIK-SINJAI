@@ -37,6 +37,7 @@ import {
   ShieldAlert,
   Smartphone,
   Lock,
+  Zap,
 } from 'lucide-react';
 import {
   MaterialRow,
@@ -54,6 +55,7 @@ import { DEFAULT_TEKNIK_SINJAI_DATA } from './data/teknikSinjaiDatabase';
 import { RealisasiYantekView } from './components/RealisasiYantekView';
 import { RealisasiHvbView } from './components/RealisasiHvbView';
 import { UsulanUlpView } from './components/UsulanUlpView';
+import { MasterGarduView } from './components/MasterGarduView';
 import {
   playScanSuccessBeep,
   playScanErrorAlarm,
@@ -124,7 +126,7 @@ import {
   saveStoredUsulanUlpReports,
 } from './services/googleWorkspace';
 
-type ActiveModule = 'logistik' | 'yantek' | 'hvb' | 'usulan';
+type ActiveModule = 'logistik' | 'yantek' | 'hvb' | 'usulan' | 'master_gardu';
 type ActiveSection =
   | 'masuk'
   | 'keluar'
@@ -132,6 +134,7 @@ type ActiveSection =
   | 'yantek'
   | 'hvb'
   | 'usulan'
+  | 'master_gardu'
   | 'spreadsheet'
   | 'riwayat';
 
@@ -713,34 +716,38 @@ export default function App() {
       return;
     }
 
-    const yantekKey = `${accessToken.slice(-12)}:${yantekReports.length}`;
-    if (yantekReports.length > 0 && lastSyncedYantekTokenKeyRef.current !== yantekKey) {
-      lastSyncedYantekTokenKeyRef.current = yantekKey;
-      syncYantekReportsToAllTeknikSheets(accessToken, yantekReports).catch(() => {
-        lastSyncedYantekTokenKeyRef.current = '';
-      });
-    }
+    const timer = window.setTimeout(() => {
+      const yantekKey = `${accessToken.slice(-12)}:${yantekReports.length}`;
+      if (yantekReports.length > 0 && lastSyncedYantekTokenKeyRef.current !== yantekKey) {
+        lastSyncedYantekTokenKeyRef.current = yantekKey;
+        syncYantekReportsToAllTeknikSheets(accessToken, yantekReports).catch(() => {
+          lastSyncedYantekTokenKeyRef.current = '';
+        });
+      }
 
-    const hvbKey = `${accessToken.slice(-12)}:${hvbReports.length}:${hvbEvidenList.length}`;
-    if (
-      (hvbReports.length > 0 || hvbEvidenList.length > 0) &&
-      lastSyncedHvbTokenKeyRef.current !== hvbKey
-    ) {
-      lastSyncedHvbTokenKeyRef.current = hvbKey;
-      syncHvbReportsToAllTeknikSheets(accessToken, hvbReports, undefined, hvbEvidenList).catch(
-        () => {
-          lastSyncedHvbTokenKeyRef.current = '';
-        }
-      );
-    }
+      const hvbKey = `${accessToken.slice(-12)}:${hvbReports.length}:${hvbEvidenList.length}`;
+      if (
+        (hvbReports.length > 0 || hvbEvidenList.length > 0) &&
+        lastSyncedHvbTokenKeyRef.current !== hvbKey
+      ) {
+        lastSyncedHvbTokenKeyRef.current = hvbKey;
+        syncHvbReportsToAllTeknikSheets(accessToken, hvbReports, undefined, hvbEvidenList).catch(
+          () => {
+            lastSyncedHvbTokenKeyRef.current = '';
+          }
+        );
+      }
 
-    const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}`;
-    if (usulanUlpReports.length > 0 && lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
-      lastSyncedUsulanTokenKeyRef.current = usulanKey;
-      syncUsulanReportsToAllTeknikSheets(accessToken, usulanUlpReports).catch(() => {
-        lastSyncedUsulanTokenKeyRef.current = '';
-      });
-    }
+      const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}`;
+      if (usulanUlpReports.length > 0 && lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
+        lastSyncedUsulanTokenKeyRef.current = usulanKey;
+        syncUsulanReportsToAllTeknikSheets(accessToken, usulanUlpReports).catch(() => {
+          lastSyncedUsulanTokenKeyRef.current = '';
+        });
+      }
+    }, 2500);
+
+    return () => window.clearTimeout(timer);
   }, [
     accessToken,
     needsAuth,
@@ -2189,8 +2196,10 @@ export default function App() {
         setActiveSection('yantek');
       } else if (mod === 'hvb') {
         setActiveSection('hvb');
-      } else {
+      } else if (mod === 'usulan') {
         setActiveSection('usulan');
+      } else {
+        setActiveSection('master_gardu');
       }
       setIsLoginPageOpen(false);
     };
@@ -2664,6 +2673,28 @@ export default function App() {
                 <Lock className="w-4 h-4 text-slate-200 shrink-0" />
               )}
             </button>
+
+            <button
+              type="button"
+              disabled={!isGoogleAuthenticated}
+              aria-disabled={!isGoogleAuthenticated}
+              onClick={() => handleEnterModule('master_gardu')}
+              className={`w-full min-h-[52px] px-4 py-3 text-left text-white bg-[#1e3a8a] rounded-xl transition-colors flex items-center justify-between gap-3 shadow-sm ${
+                isGoogleAuthenticated
+                  ? 'hover:bg-[#172554] cursor-pointer'
+                  : 'cursor-not-allowed'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Zap className="w-5 h-5 text-[#facc15] shrink-0" />
+                <div className="text-sm font-bold leading-tight">Master Gardu</div>
+              </div>
+              {isGoogleAuthenticated ? (
+                <LogIn className="w-4 h-4 text-[#facc15] shrink-0" />
+              ) : (
+                <Lock className="w-4 h-4 text-slate-200 shrink-0" />
+              )}
+            </button>
           </div>
 
           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-slate-600 dark:text-slate-400">
@@ -2800,8 +2831,10 @@ export default function App() {
               setActiveSection('yantek');
             } else if (selectedModule === 'hvb') {
               setActiveSection('hvb');
-            } else {
+            } else if (selectedModule === 'usulan') {
               setActiveSection('usulan');
+            } else {
+              setActiveSection('master_gardu');
             }
           }}
           className="min-w-0 flex items-center gap-2 text-xs sm:text-base font-bold tracking-tight text-[#083d54] dark:text-white whitespace-nowrap font-display"
@@ -2895,6 +2928,16 @@ export default function App() {
               Usulan ULP
             </button>
           )}
+
+          {selectedModule === 'master_gardu' && (
+            <button
+              type="button"
+              onClick={() => setActiveSection('master_gardu')}
+              className="py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 border-[#1e3a8a] text-[#083d54] dark:text-white font-semibold"
+            >
+              Master Gardu
+            </button>
+          )}
         </nav>
 
         {/* Zone 3: Actions */}
@@ -2939,7 +2982,9 @@ export default function App() {
                     ? 'Realisasi Harian Yantek'
                     : selectedModule === 'hvb'
                     ? 'Realisasi HAR Volume Based'
-                    : 'Usulan ULP'}
+                    : selectedModule === 'usulan'
+                    ? 'Usulan ULP'
+                    : 'Master Gardu'}
                 </h1>
                 <div className="flex items-center gap-1.5 md:hidden shrink-0">
                   <PWAInstallButton />
@@ -4832,6 +4877,17 @@ export default function App() {
         )}
 
         {/* ===================================================================
+            SECTION 3E: MENU MASTER GARDU (MANAJEMEN TRAFO & SISIP TRAFO)
+        ==================================================================== */}
+        {selectedModule === 'master_gardu' && (
+          <MasterGarduView
+            segments={yantekSegments}
+            accessToken={accessToken}
+            onTriggerSound={triggerSound}
+          />
+        )}
+
+        {/* ===================================================================
             SECTION 4: RIWAYAT TRANSAKSI & LOG PERINGATAN SCAN QR (MENU LOGISTIK ONLY)
         ==================================================================== */}
         {selectedModule === 'logistik' && activeSection === 'riwayat' && (
@@ -5061,7 +5117,9 @@ export default function App() {
                     ? 'yantek'
                     : selectedModule === 'hvb'
                     ? 'hvb'
-                    : 'usulan'
+                    : selectedModule === 'usulan'
+                    ? 'usulan'
+                    : 'master_gardu'
                 )
               }
               className={`min-h-[44px] py-1 flex flex-col items-center justify-center rounded-xl font-bold shadow-2xs ${
@@ -5069,6 +5127,8 @@ export default function App() {
                   ? 'bg-orange-50 dark:bg-orange-950/60 text-[#ea580c] dark:text-orange-300'
                   : selectedModule === 'usulan'
                   ? 'bg-teal-50 dark:bg-teal-950/60 text-[#0f766e] dark:text-teal-300'
+                  : selectedModule === 'master_gardu'
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-[#1e3a8a] dark:text-blue-300'
                   : 'bg-cyan-50 dark:bg-cyan-950/60 text-[#0b4f6c] dark:text-cyan-300'
               }`}
             >
@@ -5076,6 +5136,8 @@ export default function App() {
                 <Wrench className="w-[18px] h-[18px]" />
               ) : selectedModule === 'usulan' ? (
                 <FilePlus2 className="w-[18px] h-[18px]" />
+              ) : selectedModule === 'master_gardu' ? (
+                <Zap className="w-[18px] h-[18px]" />
               ) : (
                 <ClipboardCheck className="w-[18px] h-[18px]" />
               )}
@@ -5084,6 +5146,8 @@ export default function App() {
                   ? 'Realisasi Yantek'
                   : selectedModule === 'usulan'
                   ? 'Usulan ULP'
+                  : selectedModule === 'master_gardu'
+                  ? 'Master Gardu'
                   : 'Realisasi HVB'}
               </span>
             </button>

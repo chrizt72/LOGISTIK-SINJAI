@@ -13,12 +13,9 @@ import {
   Check,
   X,
   Navigation,
-  Zap,
-  PlusCircle,
-  History,
   Camera,
+  ExternalLink,
 } from 'lucide-react';
-import { TrafoManagementSection } from './TrafoManagementSection';
 import { HvbEvidenSection } from './HvbEvidenSection';
 import {
   HVB_PELAKSANA_UNITS,
@@ -29,6 +26,7 @@ import {
 } from '../types/warehouse';
 import {
   SpreadsheetMetadata,
+  HVB_SHEET_GID,
   extractSpreadsheetId,
   getAccessToken,
   googleSignIn,
@@ -83,10 +81,8 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
   onDeleteEviden,
   onTriggerSound,
 }) => {
-  // Sub-menu state: 1. Input Realisasi HVB | 2. Manajemen Trafo | 3. Sisip Trafo | 4. Eviden Pekerjaan | 5. Riwayat Trafo
-  const [activeSubMenu, setActiveSubMenu] = useState<
-    'input' | 'mutasi' | 'sisip' | 'eviden' | 'riwayat'
-  >('input');
+  // Sub-menu state: 1. Input Realisasi HVB | 2. Eviden Pekerjaan
+  const [activeSubMenu, setActiveSubMenu] = useState<'input' | 'eviden'>('input');
 
   // 1. Pilih Pelaksana state
   const [selectedUnit, setSelectedUnit] = useState<string>(HVB_PELAKSANA_UNITS[0]);
@@ -404,11 +400,14 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
       setTeknikSheetUrlInput(primaryMeta.spreadsheetUrl);
       setSheetSyncWarning(null);
       return true;
-    } catch (sheetErr) {
+    } catch (sheetErr: any) {
       lastAutoSyncedHvbKeyRef.current = '';
       console.warn('Sync HVB warning:', sheetErr);
+      const errDetail = sheetErr?.message ? String(sheetErr.message).trim() : '';
       setSheetSyncWarning(
-        'Laporan tersimpan di aplikasi, namun sesi Google perlu disegarkan. Klik tombol "Sinkronkan ke Spreadsheet" di bawah untuk mengirim ke Sheet HVB (gid=1954293988).'
+        errDetail
+          ? `Gagal sinkron otomatis ke Sheet HVB: ${errDetail}`
+          : 'Laporan tersimpan di aplikasi, namun gagal mengirim ke Sheet HVB (gid=1954293988). Klik tombol "Sinkronkan ke Spreadsheet" di bawah.'
       );
       return false;
     }
@@ -573,8 +572,16 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
         }
       }
 
+      lastAutoSyncedHvbKeyRef.current = `${updatedReports.length}:${evidenRecords.length}`;
+      const syncOk = await syncSingleReportToHvbSheet(
+        savedReport,
+        updatedReports,
+        freshClickToken
+      );
+      if (!syncOk) {
+        lastAutoSyncedHvbKeyRef.current = '';
+      }
       onReportCreated(savedReport, updatedReports);
-      await syncSingleReportToHvbSheet(savedReport, updatedReports, freshClickToken);
 
       if (onTriggerSound) onTriggerSound('commit');
 
@@ -595,7 +602,7 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Sub-Menu Realisasi HVB: 1. Input HVB, 2. Manajemen Trafo, 3. Sisip Trafo, 4. Eviden Pekerjaan, 5. Riwayat Trafo */}
+      {/* Sub-Menu Realisasi HVB: 1. Input HVB, 2. Eviden Pekerjaan */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 sm:p-2 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 shadow-xs">
         <button
           type="button"
@@ -612,32 +619,6 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
 
         <button
           type="button"
-          onClick={() => setActiveSubMenu('mutasi')}
-          className={`min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
-            activeSubMenu === 'mutasi'
-              ? 'bg-[#0b4f6c] text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Zap className="w-3.5 h-3.5 text-[#ea580c] shrink-0" />
-          <span className="truncate">Manajemen Trafo</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveSubMenu('sisip')}
-          className={`min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
-            activeSubMenu === 'sisip'
-              ? 'bg-purple-600 text-white shadow-sm'
-              : 'text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/40'
-          }`}
-        >
-          <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Sisip Trafo</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setActiveSubMenu('eviden')}
           className={`min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
             activeSubMenu === 'eviden'
@@ -647,19 +628,6 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
         >
           <Camera className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">Eviden Pekerjaan</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveSubMenu('riwayat')}
-          className={`col-span-2 sm:col-auto min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors ${
-            activeSubMenu === 'riwayat'
-              ? 'bg-[#126b82] text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <History className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Riwayat Trafo</span>
         </button>
       </div>
 
@@ -685,17 +653,6 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
             }
           }}
           onDeleteEviden={onDeleteEviden}
-          onTriggerSound={onTriggerSound}
-        />
-      ) : activeSubMenu !== 'input' ? (
-        <TrafoManagementSection
-          mode={activeSubMenu}
-          onChangeMode={(nextMode) => setActiveSubMenu(nextMode)}
-          sourceMenu="HVB"
-          segments={segments}
-          unitOptions={HVB_PELAKSANA_UNITS}
-          defaultUnit={selectedUnit}
-          accessToken={accessToken}
           onTriggerSound={onTriggerSound}
         />
       ) : (
@@ -1399,6 +1356,24 @@ export const RealisasiHvbView: React.FC<RealisasiHvbViewProps> = ({
                     <span>Buka Menu Eviden Pekerjaan</span>
                   </button>
                 </div>
+
+            {!sheetSyncWarning && connectedTeknikSheet?.spreadsheetId && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200 font-semibold min-w-0">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                  <span className="truncate">Tersinkron ke Sheet HVB</span>
+                </div>
+                <a
+                  href={`https://docs.google.com/spreadsheets/d/${connectedTeknikSheet.spreadsheetId}/edit#gid=${HVB_SHEET_GID}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shrink-0 transition-colors"
+                >
+                  <span>Buka Sheet</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              </div>
+            )}
 
             {sheetSyncWarning && (
               <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 space-y-2.5 text-xs">
