@@ -2,7 +2,7 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
-const APP_BUILD_VERSION = '2026.12.08-v20';
+const APP_BUILD_VERSION = '2026.12.09-v21';
 const APP_BUILD_STORAGE_KEY = 'simlog_sinjai_build_version';
 
 if (typeof window !== 'undefined') {

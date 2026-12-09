@@ -681,8 +681,8 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {reports.length === 0
-                ? 'Input usulan baru atau klik "Sinkronkan Sheet" untuk mengambil data dari Sheet USULAN.'
-                : 'Coba ubah kata kunci pencarian atau pilih kategori "Semua".'}
+                ? 'Input usulan baru atau login Google Workspace untuk menyinkronkan data dari Sheet USULAN secara otomatis.'
+                : 'Coba ubah kata kunci pencarian, filter segment, atau pilih kategori "Semua".'}
             </p>
           </div>
         ) : (

@@ -727,7 +727,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
       const token = await resolveActiveGoogleToken();
       if (!token) {
         setSheetSyncError(
-          'Usulan telah ditandai SELESAI di aplikasi dan dihilangkan dari daftar, namun sesi Google belum aktif untuk memperbarui Sheet USULAN. Silakan klik "Sinkronkan Sheet" setelah login Google.'
+          'Usulan telah ditandai SELESAI di aplikasi dan dihilangkan dari daftar, namun sesi Google belum aktif untuk memperbarui Sheet USULAN. Silakan login Google agar sinkronisasi otomatis dapat berjalan.'
         );
         onTriggerSound?.('commit');
         return;
@@ -750,7 +750,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
     } catch (err: any) {
       setSheetSyncError(
         err?.message ||
-          'Usulan sudah dihilangkan dari aplikasi, tetapi gagal memperbarui status SELESAI di Sheet USULAN. Klik "Sinkronkan Sheet" untuk mencoba lagi.'
+          'Usulan sudah dihilangkan dari aplikasi, tetapi gagal memperbarui status SELESAI di Sheet USULAN. Periksa koneksi atau sesi login Google Anda.'
       );
       onTriggerSound?.('error');
     }
