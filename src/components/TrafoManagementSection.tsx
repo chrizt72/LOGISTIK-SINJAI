@@ -1860,44 +1860,10 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2 relative">
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      value={mutasiQuery}
-                      onFocus={() => setShowMutasiDropdown(true)}
-                      onChange={(e) => {
-                        setMutasiQuery(e.target.value);
-                        setMutasiNamaGardu(e.target.value);
-                        setShowMutasiDropdown(true);
-                      }}
-                      placeholder={`Pilih nama trafo dari ${MASTER_GARDU_SINJAI_LIST.length} gardu ULP Sinjai (BS...)...`}
-                      className="w-full min-h-[44px] pl-10 pr-9 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowMutasiDropdown((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-900"
-                      title="Tampilkan Daftar Gardu"
-                    >
-                      <ChevronDown className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsQrScannerOpen(true)}
-                    className="min-h-[44px] px-3.5 rounded-xl bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-300 dark:border-cyan-700 text-[#0b4f6c] dark:text-cyan-300 hover:bg-cyan-100 flex items-center gap-1.5 text-xs font-bold shrink-0"
-                    title="Scan Barcode / QR Trafo"
-                  >
-                    <QrCode className="w-4 h-4" />
-                    <span className="hidden sm:inline">Scan</span>
-                  </button>
-                </div>
-
+                {/* Prediksi Gardu & Segment di Atas Input agar Tidak Tertutup Keyboard */}
                 {showMutasiDropdown && (
-                  <div className="mt-1.5 max-h-64 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
-                    <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300 sticky top-0 z-10">
+                  <div className="mb-2 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800 z-30">
+                    <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300 sticky top-0 z-10 shadow-xs">
                       <span>
                         Master Gardu ULP Sinjai ({filteredMutasiGardu.length} hasil BS...)
                       </span>
@@ -1932,7 +1898,7 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
                     ))}
                     {filteredMutasiSegments.length > 0 && (
                       <>
-                        <div className="px-3 py-1 bg-slate-100/70 dark:bg-slate-800/70 text-[10px] font-bold text-slate-500 uppercase">
+                        <div className="px-3 py-1 bg-slate-100/70 dark:bg-slate-800/70 text-[10px] font-bold text-slate-500 uppercase sticky top-7 z-10">
                           Referensi Keypoint / Segment
                         </div>
                         {filteredMutasiSegments.map((seg) => (
@@ -1954,6 +1920,41 @@ export const TrafoManagementSection: React.FC<TrafoManagementSectionProps> = ({
                     )}
                   </div>
                 )}
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={mutasiQuery}
+                      onFocus={() => setShowMutasiDropdown(true)}
+                      onChange={(e) => {
+                        setMutasiQuery(e.target.value);
+                        setMutasiNamaGardu(e.target.value);
+                        setShowMutasiDropdown(true);
+                      }}
+                      placeholder={`Pilih nama trafo dari ${MASTER_GARDU_SINJAI_LIST.length} gardu ULP Sinjai (BS...)...`}
+                      className="w-full min-h-[44px] pl-10 pr-9 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMutasiDropdown((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-900"
+                      title="Tampilkan Daftar Gardu"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsQrScannerOpen(true)}
+                    className="min-h-[44px] px-3.5 rounded-xl bg-cyan-50 dark:bg-cyan-950/50 border border-cyan-300 dark:border-cyan-700 text-[#0b4f6c] dark:text-cyan-300 hover:bg-cyan-100 flex items-center gap-1.5 text-xs font-bold shrink-0"
+                    title="Scan Barcode / QR Trafo"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span className="hidden sm:inline">Scan</span>
+                  </button>
+                </div>
               </div>
 
               <div>

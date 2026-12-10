@@ -2982,6 +2982,119 @@ function parseRawUsulanSheetRows(rawVals: string[][]): UsulanNormalizedRowParts[
   return results;
 }
 
+export function isRowMatchingTargetUsulanReport(row: string[], target: UsulanUlpReport): boolean {
+  if (!row || !target) return false;
+  const norm = (s?: string) => (s || '').trim().toUpperCase();
+  const normDigits = (s?: string) => (s || '').replace(/[^\d]/g, '');
+
+  const rowTs = norm(row[0]);
+  const rowDate = norm(row[1]);
+  const rowJudul = norm(row[3]);
+  const rowSegment = norm(row[6]);
+  const rowFoto = norm(row[7]);
+  const rowCoord = norm(row[8]);
+  const rowPenginput = norm(row[10]);
+
+  const targetTs = norm(formatSheetTextDateCell(target.timestampInput, true));
+  const targetDate = norm(formatSheetTextDateCell(target.tanggalUsulan, false));
+  const targetJudul = norm(target.judulUsulan);
+  const targetSegment = norm(target.segment);
+  const targetCoord = norm(target.koordinatUsulan);
+  const targetPenginput = norm(target.namaPenginput);
+
+  // 1. Direct timestamp + judul match
+  if (rowJudul && targetJudul && rowJudul === targetJudul) {
+    if (rowTs && targetTs && (rowTs === targetTs || normDigits(rowTs) === normDigits(targetTs))) {
+      return true;
+    }
+    if (
+      rowDate &&
+      targetDate &&
+      (rowDate === targetDate || normDigits(rowDate) === normDigits(targetDate))
+    ) {
+      if (
+        (rowPenginput && targetPenginput && rowPenginput === targetPenginput) ||
+        (rowCoord && targetCoord && rowCoord !== '-' && rowCoord === targetCoord) ||
+        (rowSegment && targetSegment && rowSegment !== '-' && rowSegment === targetSegment)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // 2. Exact judul + penginput + tanggal
+  if (
+    rowJudul === targetJudul &&
+    rowPenginput === targetPenginput &&
+    (rowDate === targetDate || normDigits(rowDate) === normDigits(targetDate))
+  ) {
+    return true;
+  }
+
+  // 3. Exact koordinat + judul if non-empty
+  if (
+    rowCoord &&
+    rowCoord !== '-' &&
+    targetCoord &&
+    targetCoord !== '-' &&
+    rowCoord === targetCoord &&
+    rowJudul === targetJudul
+  ) {
+    return true;
+  }
+
+  // 4. Exact photo URL match if present
+  if (
+    target.driveFolderUrl &&
+    target.driveFolderUrl.length > 10 &&
+    rowFoto.includes(norm(target.driveFolderUrl))
+  ) {
+    return true;
+  }
+  if (target.fotoLinks && target.fotoLinks.length > 0) {
+    for (const link of target.fotoLinks) {
+      const url = norm(link?.webViewLink);
+      if (url && url.length > 15 && rowFoto.includes(url)) {
+        return true;
+      }
+    }
+  }
+
+  // 5. Ts key or Content key match
+  const rowTsKey = [row[0], row[2], row[3], row[10]]
+    .map((c) => {
+      const k = normalizeSheetKeyCell(c);
+      return k === '-' ? '' : k;
+    })
+    .join('|');
+  const rowContentKey = [row[1], row[2], row[3], row[8], row[10]]
+    .map((c) => {
+      const k = normalizeSheetKeyCell(c);
+      return k === '-' ? '' : k;
+    })
+    .join('|');
+
+  const targetRow = usulanReportToSheetRow(target);
+  const targetTsKey = [targetRow[0], targetRow[2], targetRow[3], targetRow[10]]
+    .map((c) => {
+      const k = normalizeSheetKeyCell(c);
+      return k === '-' ? '' : k;
+    })
+    .join('|');
+  const targetContentKey = [targetRow[1], targetRow[2], targetRow[3], targetRow[8], targetRow[10]]
+    .map((c) => {
+      const k = normalizeSheetKeyCell(c);
+      return k === '-' ? '' : k;
+    })
+    .join('|');
+
+  if (rowTsKey && targetTsKey && rowTsKey === targetTsKey) return true;
+  if (rowContentKey && targetContentKey && rowContentKey === targetContentKey) return true;
+
+  return false;
+}
+
+
 // ============================================================================
 // INTEGRASI SPREADSHEET "TEKNIK_SINJAI":
 // - SHEET "DATA_BASE" (gid=0): PENYULANG, KEYPOINT, SEGMENT, PANJANG KMS, DETAIL PEKERJAAN
@@ -3469,6 +3582,9 @@ export interface TeknikSheetSyncOptions {
   initDb?: boolean;
   hvbEvidenRecords?: HvbEvidenRecord[];
   usulanReports?: UsulanUlpReport[];
+  overwriteUsulan?: boolean;
+  deletedReportKeys?: Set<string>;
+  deletedTargetReport?: UsulanUlpReport;
 }
 
 export const KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS = [
@@ -4879,12 +4995,34 @@ export async function ensureAndFormatTeknikSinjaiSheets(
           const parsedExisting = parseRawUsulanSheetRows(rawVals);
 
           for (const item of parsedExisting) {
+            if (
+              options.deletedTargetReport &&
+              isRowMatchingTargetUsulanReport(item.row, options.deletedTargetReport)
+            ) {
+              continue;
+            }
+            if (options.deletedReportKeys && options.deletedReportKeys.size > 0) {
+              const rTsKey = makeUsulanTsKey(item.row);
+              const rContentKey = makeUsulanContentKey(item.row);
+              if (
+                options.deletedReportKeys.has(rTsKey) ||
+                options.deletedReportKeys.has(rContentKey)
+              ) {
+                continue;
+              }
+            }
             registerUsulanRow(item.row, 'sheet');
           }
         }
 
         const appUsulanRows = orderedUsulanReports.map((r) => usulanReportToSheetRow(r));
         for (const appRow of appUsulanRows) {
+          if (
+            options.deletedTargetReport &&
+            isRowMatchingTargetUsulanReport(appRow, options.deletedTargetReport)
+          ) {
+            continue;
+          }
           registerUsulanRow(appRow, 'app');
         }
 
@@ -5279,7 +5417,8 @@ let inFlightUsulanSyncPromise: Promise<{
 export async function syncUsulanReportsToAllTeknikSheets(
   accessToken: string,
   usulanReportsToSync: UsulanUlpReport[],
-  preferredSpreadsheetId?: string
+  preferredSpreadsheetId?: string,
+  extraOptions?: Partial<TeknikSheetSyncOptions>
 ): Promise<{
   primaryMeta: SpreadsheetMetadata;
   syncedCount: number;
@@ -5367,6 +5506,7 @@ export async function syncUsulanReportsToAllTeknikSheets(
               syncUsulan: true,
               initDb: false,
               usulanReports: usulanReportsToSync,
+              ...extraOptions,
             }
           );
           syncedCount++;
@@ -5408,6 +5548,42 @@ export async function syncUsulanReportsToAllTeknikSheets(
 
   inFlightUsulanSyncPromise = runSync;
   return runSync;
+}
+
+export async function deleteUsulanReportFromAllTeknikSheets(
+  accessToken: string,
+  targetReport: UsulanUlpReport,
+  remainingReports: UsulanUlpReport[],
+  preferredSpreadsheetId?: string
+): Promise<{
+  primaryMeta: SpreadsheetMetadata | null;
+  syncedCount: number;
+  files: DriveSpreadsheetFile[];
+}> {
+  const targetRow = usulanReportToSheetRow(targetReport);
+  const deletedReportKeys = new Set<string>();
+  const makeKey = (cells: string[]) =>
+    cells
+      .map((c) => {
+        const k = normalizeSheetKeyCell(c);
+        return k === '-' ? '' : k;
+      })
+      .join('|');
+  const tsK = makeKey([targetRow[0], targetRow[2], targetRow[3], targetRow[10]]);
+  const cntK = makeKey([targetRow[1], targetRow[2], targetRow[3], targetRow[8], targetRow[10]]);
+  if (tsK) deletedReportKeys.add(tsK);
+  if (cntK) deletedReportKeys.add(cntK);
+
+  return syncUsulanReportsToAllTeknikSheets(
+    accessToken,
+    remainingReports,
+    preferredSpreadsheetId,
+    {
+      overwriteUsulan: true,
+      deletedTargetReport: targetReport,
+      deletedReportKeys,
+    }
+  );
 }
 
 function normalizeUsulanDedupCell(val: unknown): string {
@@ -5464,11 +5640,18 @@ export function mergeUsulanUlpReports(
       const existing = merged[existingIdx];
       const existingDone = isUsulanReportCompleted(existing);
       const incomingDone = isUsulanReportCompleted(item);
+      const pickUsulanField = (a?: string, b?: string): string | undefined => {
+        const ca = String(a || '').trim();
+        if (ca && ca !== '-') return ca;
+        const cb = String(b || '').trim();
+        if (cb && cb !== '-') return cb;
+        return ca || cb || undefined;
+      };
       merged[existingIdx] = {
         ...existing,
-        segment: existing.segment || item.segment,
-        penyulang: existing.penyulang || item.penyulang,
-        keypoint: existing.keypoint || item.keypoint,
+        segment: pickUsulanField(existing.segment, item.segment),
+        penyulang: pickUsulanField(existing.penyulang, item.penyulang),
+        keypoint: pickUsulanField(existing.keypoint, item.keypoint),
         driveFolderUrl: existing.driveFolderUrl || item.driveFolderUrl,
         fotoLinks:
           existing.fotoLinks && existing.fotoLinks.length > 0
@@ -5532,6 +5715,123 @@ function buildDeterministicUsulanSheetId(seed: string, rowIdx: number): string {
   return `USL-SHEET-${hash.toString(36)}-${rowIdx}`;
 }
 
+function parseUsulanCsvText(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let token = '';
+  let inQuotes = false;
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    const next = csvText[i + 1];
+    if (ch === '"') {
+      if (inQuotes && next === '"') {
+        token += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      row.push(token.trim());
+      token = '';
+    } else if ((ch === '\r' || ch === '\n') && !inQuotes) {
+      if (ch === '\r' && next === '\n') i++;
+      row.push(token.trim());
+      if (row.some((c) => c !== '')) rows.push(row);
+      row = [];
+      token = '';
+    } else {
+      token += ch;
+    }
+  }
+  if (token || row.length > 0) {
+    row.push(token.trim());
+    if (row.some((c) => c !== '')) rows.push(row);
+  }
+  return rows;
+}
+
+function convertRawUsulanValuesToReports(rawVals: string[][]): UsulanUlpReport[] {
+  if (!Array.isArray(rawVals) || rawVals.length === 0) return [];
+  const parsedItems = parseRawUsulanSheetRows(rawVals);
+  const parsedReports: UsulanUlpReport[] = [];
+
+  for (let i = 0; i < parsedItems.length; i++) {
+    const item = parsedItems[i];
+    const timestampInput = item.timestampInput.replace(/^'+/, '').trim();
+    const tanggalUsulan = item.tanggalUsulan.replace(/^'+/, '').trim();
+    const resolvedJudul =
+      item.judulUsulan ||
+      (item.segment && item.segment !== '-' ? item.segment : '') ||
+      (item.koordinatUsulan && item.koordinatUsulan !== '-' ? item.kategoriUsulan : '');
+    if (!resolvedJudul) continue;
+
+    const { fotoLinks, driveFolderUrl } = parseUsulanPhotoLinksFromCell(item.photoCell);
+    const seed = `${timestampInput}|${tanggalUsulan}|${item.kategoriUsulan}|${resolvedJudul}|${item.koordinatUsulan}|${item.namaPenginput}`;
+
+    parsedReports.push({
+      id: buildDeterministicUsulanSheetId(seed, i + 1),
+      timestampInput: timestampInput || tanggalUsulan,
+      tanggalUsulan: tanggalUsulan || timestampInput.slice(0, 10),
+      kategoriUsulan: item.kategoriUsulan,
+      judulUsulan: resolvedJudul,
+      penyulang: item.penyulang && item.penyulang !== '-' ? item.penyulang : undefined,
+      keypoint: item.keypoint && item.keypoint !== '-' ? item.keypoint : undefined,
+      segment: item.segment && item.segment !== '-' ? item.segment : undefined,
+      koordinatUsulan: item.koordinatUsulan === '-' ? '' : item.koordinatUsulan,
+      namaPenginput: item.namaPenginput === '-' ? '' : item.namaPenginput,
+      driveFolderUrl,
+      fotoLinks,
+      statusUsulan: item.statusUsulan,
+    });
+  }
+
+  return parsedReports;
+}
+
+export async function fetchPublicUsulanReportsFromSheetCsv(): Promise<UsulanUlpReport[]> {
+  const allReports: UsulanUlpReport[] = [];
+
+  try {
+    const resp = await fetch('/api/usulan/sheet-csv');
+    if (resp.ok) {
+      const data = await resp.json().catch(() => null);
+      if (data?.success && Array.isArray(data.csvList)) {
+        for (const csvText of data.csvList) {
+          if (typeof csvText === 'string' && csvText.trim()) {
+            const rawVals = parseUsulanCsvText(csvText);
+            allReports.push(...convertRawUsulanValuesToReports(rawVals));
+          }
+        }
+      }
+    }
+  } catch {
+    // Fallback to direct public CSV export when static hosted
+  }
+
+  if (allReports.length === 0) {
+    for (const knownId of KNOWN_TEKNIK_SINJAI_SPREADSHEET_IDS) {
+      try {
+        const csvUrl = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+          knownId
+        )}/export?format=csv&gid=${USULAN_SHEET_GID}`;
+        const resp = await fetch(csvUrl);
+        if (resp.ok) {
+          const text = await resp.text();
+          const trimmed = text.trim();
+          if (trimmed && !trimmed.startsWith('<!DOCTYPE') && !trimmed.startsWith('<html')) {
+            const rawVals = parseUsulanCsvText(text);
+            allReports.push(...convertRawUsulanValuesToReports(rawVals));
+          }
+        }
+      } catch {
+        // Ignore CORS or private sheet error when unauthenticated
+      }
+    }
+  }
+
+  return mergeUsulanUlpReports([], allReports);
+}
+
 export async function fetchUsulanReportsFromTeknikSheet(
   accessToken: string,
   preferredSpreadsheetId?: string
@@ -5567,8 +5867,9 @@ export async function fetchUsulanReportsFromTeknikSheet(
   }
 
   let selectedSpreadsheetId: string | undefined;
-  let selectedTabTitle: string | undefined;
   let selectedGid = USULAN_SHEET_GID;
+  let selectedHasRows = false;
+  const collectedReports: UsulanUlpReport[] = [];
 
   for (const id of candidateIds.slice(0, 6)) {
     try {
@@ -5579,82 +5880,47 @@ export async function fetchUsulanReportsFromTeknikSheet(
         (s) => s.title.toUpperCase().trim() === 'USULAN' || s.title.toUpperCase().includes('USULAN')
       );
       const tab = byGid || byTitle;
-      if (tab) {
+      if (!tab) continue;
+
+      if (!selectedSpreadsheetId || (!selectedHasRows && Boolean(byGid))) {
         selectedSpreadsheetId = id;
-        selectedTabTitle = tab.title;
         selectedGid = tab.sheetId;
-        if (byGid) break;
+      }
+
+      const readRange = encodeURIComponent(quoteSheetTab(tab.title));
+      const res = await sheetsFetchWithRetry(
+        `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}/values/${readRange}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+
+      if (!res.ok) continue;
+
+      const payload = await res.json().catch(() => ({}));
+      const rawVals: string[][] = Array.isArray(payload.values) ? payload.values : [];
+      if (rawVals.length === 0) continue;
+
+      const parsedReports = convertRawUsulanValuesToReports(rawVals);
+      if (parsedReports.length > 0) {
+        collectedReports.push(...parsedReports);
+        if (!selectedHasRows || Boolean(byGid)) {
+          selectedSpreadsheetId = id;
+          selectedGid = tab.sheetId;
+          selectedHasRows = true;
+        }
       }
     } catch {
       // Try next candidate
     }
   }
 
-  if (!selectedSpreadsheetId || !selectedTabTitle) {
-    return { reports: [] };
-  }
-
-  const readRange = encodeURIComponent(quoteSheetTab(selectedTabTitle));
-  const res = await sheetsFetchWithRetry(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      selectedSpreadsheetId
-    )}/values/${readRange}`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    }
-  );
-
-  if (!res.ok) {
-    return {
-      reports: [],
-      spreadsheetId: selectedSpreadsheetId,
-      sheetUrl: `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`,
-    };
-  }
-
-  const payload = await res.json().catch(() => ({}));
-  const rawVals: string[][] = Array.isArray(payload.values) ? payload.values : [];
-  if (rawVals.length === 0) {
-    return {
-      reports: [],
-      spreadsheetId: selectedSpreadsheetId,
-      sheetUrl: `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`,
-    };
-  }
-
-  const parsedItems = parseRawUsulanSheetRows(rawVals);
-  const parsedReports: UsulanUlpReport[] = [];
-
-  for (let i = 0; i < parsedItems.length; i++) {
-    const item = parsedItems[i];
-    const timestampInput = item.timestampInput.replace(/^'+/, '').trim();
-    const tanggalUsulan = item.tanggalUsulan.replace(/^'+/, '').trim();
-    if (!item.judulUsulan) continue;
-
-    const { fotoLinks, driveFolderUrl } = parseUsulanPhotoLinksFromCell(item.photoCell);
-    const seed = `${timestampInput}|${tanggalUsulan}|${item.kategoriUsulan}|${item.judulUsulan}|${item.koordinatUsulan}|${item.namaPenginput}`;
-
-    parsedReports.push({
-      id: buildDeterministicUsulanSheetId(seed, i + 1),
-      timestampInput: timestampInput || tanggalUsulan,
-      tanggalUsulan: tanggalUsulan || timestampInput.slice(0, 10),
-      kategoriUsulan: item.kategoriUsulan,
-      judulUsulan: item.judulUsulan,
-      penyulang: item.penyulang && item.penyulang !== '-' ? item.penyulang : undefined,
-      keypoint: item.keypoint && item.keypoint !== '-' ? item.keypoint : undefined,
-      segment: item.segment && item.segment !== '-' ? item.segment : undefined,
-      koordinatUsulan: item.koordinatUsulan === '-' ? '' : item.koordinatUsulan,
-      namaPenginput: item.namaPenginput === '-' ? '' : item.namaPenginput,
-      driveFolderUrl,
-      fotoLinks,
-      statusUsulan: item.statusUsulan,
-    });
-  }
-
   return {
-    reports: mergeUsulanUlpReports([], parsedReports),
+    reports: mergeUsulanUlpReports([], collectedReports),
     spreadsheetId: selectedSpreadsheetId,
-    sheetUrl: `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`,
+    sheetUrl: selectedSpreadsheetId
+      ? `https://docs.google.com/spreadsheets/d/${selectedSpreadsheetId}/edit#gid=${selectedGid}`
+      : undefined,
   };
 }
 

@@ -1455,6 +1455,37 @@ async function startServer() {
     res.send(csvData);
   });
 
+  app.get('/api/usulan/sheet-csv', async (_req, res) => {
+    const knownSheetIds = [
+      '1aR6uxb6F2cT-T7yar9K-oV_K9OoEKnZvB84k8X53T5A',
+      '1gVuHKNxwqSWn4xKvCvpFv6sMO98nO5UxmMzrQAFoui0',
+    ];
+    const csvList: string[] = [];
+    for (const sheetId of knownSheetIds) {
+      try {
+        const exportUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=881646096`;
+        const resp = await fetch(exportUrl, {
+          signal: AbortSignal.timeout(8000),
+          headers: { Accept: 'text/csv,text/plain,*/*' },
+        });
+        if (resp.ok) {
+          const text = await resp.text();
+          const trimmed = text.trim();
+          if (trimmed && !trimmed.startsWith('<!DOCTYPE') && !trimmed.startsWith('<html')) {
+            csvList.push(text);
+          }
+        }
+      } catch {
+        // Ignore inaccessible or offline sheet export
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: csvList.length > 0,
+      csvList,
+    });
+  });
+
   app.get('/api/trafo/records', (_req, res) => {
     res.json({
       success: true,

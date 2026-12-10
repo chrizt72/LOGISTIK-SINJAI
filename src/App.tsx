@@ -121,6 +121,9 @@ import {
   syncYantekReportsToAllTeknikSheets,
   syncHvbReportsToAllTeknikSheets,
   syncUsulanReportsToAllTeknikSheets,
+  deleteUsulanReportFromAllTeknikSheets,
+  fetchUsulanReportsFromTeknikSheet,
+  fetchPublicUsulanReportsFromSheetCsv,
   getStoredHvbEvidenRecords,
   saveStoredHvbEvidenRecords,
   getStoredUsulanUlpReports,
@@ -534,6 +537,17 @@ export default function App() {
 
   useEffect(() => {
     fetchWarehouseData();
+    fetchPublicUsulanReportsFromSheetCsv()
+      .then((sheetReports) => {
+        if (sheetReports.length > 0) {
+          setUsulanUlpReports((prev) => {
+            const merged = mergeUsulanUlpReports(prev, sheetReports);
+            saveStoredUsulanUlpReports(merged);
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
   }, [fetchWarehouseData]);
 
   useEffect(() => {
@@ -761,9 +775,25 @@ export default function App() {
       const usulanKey = `${accessToken.slice(-12)}:${usulanUlpReports.length}:${completedUsulanCount}`;
       if (lastSyncedUsulanTokenKeyRef.current !== usulanKey) {
         lastSyncedUsulanTokenKeyRef.current = usulanKey;
-        syncUsulanReportsToAllTeknikSheets(accessToken, usulanUlpReports).catch(() => {
-          lastSyncedUsulanTokenKeyRef.current = '';
-        });
+        (async () => {
+          try {
+            const fetched = await fetchUsulanReportsFromTeknikSheet(accessToken).catch(() => ({
+              reports: [] as UsulanUlpReport[],
+            }));
+            const mergedUsulan = mergeUsulanUlpReports(usulanUlpReports, fetched.reports || []);
+            const mergedCompleted = mergedUsulan.filter((r) =>
+              isUsulanReportCompleted(r)
+            ).length;
+            lastSyncedUsulanTokenKeyRef.current = `${accessToken.slice(-12)}:${mergedUsulan.length}:${mergedCompleted}`;
+            if (mergedUsulan.length !== usulanUlpReports.length) {
+              setUsulanUlpReports(mergedUsulan);
+              saveStoredUsulanUlpReports(mergedUsulan);
+            }
+            await syncUsulanReportsToAllTeknikSheets(accessToken, mergedUsulan);
+          } catch {
+            lastSyncedUsulanTokenKeyRef.current = '';
+          }
+        })();
       }
     }, 2500);
 
@@ -4881,22 +4911,26 @@ export default function App() {
             onReportsSynced={(allReports) => {
               setUsulanUlpReports(allReports);
             }}
-            onDeleteReport={async (reportId) => {
-              setUsulanUlpReports((prev) => prev.filter((r) => r.id !== reportId));
+            onDeleteReport={async (targetReport) => {
+              setUsulanUlpReports((prev) => {
+                const next = prev.filter((r) => r.id !== targetReport.id);
+                saveStoredUsulanUlpReports(next);
+                return next;
+              });
               try {
-                const res = await fetch(`/api/usulan/reports/${encodeURIComponent(reportId)}`, {
+                await fetch(`/api/usulan/reports/${encodeURIComponent(targetReport.id)}`, {
                   method: 'DELETE',
                 });
-                const rawText = await res.text();
-                const trimmed = rawText.trim();
-                if (trimmed && !trimmed.startsWith('<')) {
-                  const data = JSON.parse(trimmed);
-                  if (Array.isArray(data.reports)) {
-                    setUsulanUlpReports(data.reports);
-                  }
-                }
               } catch {
                 // Ignore if static/offline
+              }
+              if (accessToken) {
+                try {
+                  const remaining = usulanUlpReports.filter((r) => r.id !== targetReport.id);
+                  await deleteUsulanReportFromAllTeknikSheets(accessToken, targetReport, remaining);
+                } catch (err) {
+                  console.warn('Gagal menghapus baris usulan dari Google Spreadsheet:', err);
+                }
               }
             }}
             onTriggerSound={triggerSound}

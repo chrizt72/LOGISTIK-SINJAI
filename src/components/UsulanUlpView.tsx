@@ -9,7 +9,7 @@ import {
   CheckCircle2,
   AlertTriangle,
   RefreshCw,
-  FileSpreadsheet,
+  MessageCircle,
   ExternalLink,
   X,
   Loader2,
@@ -32,7 +32,9 @@ import {
   ensureUsulanUlpDateFolder,
   uploadUsulanUlpPhotoToDrive,
   syncUsulanReportsToAllTeknikSheets,
+  deleteUsulanReportFromAllTeknikSheets,
   fetchUsulanReportsFromTeknikSheet,
+  fetchPublicUsulanReportsFromSheetCsv,
   mergeUsulanUlpReports,
   saveStoredUsulanUlpReports,
   buildUsulanDedupKeys,
@@ -49,7 +51,7 @@ interface UsulanUlpViewProps {
   needsAuth: boolean;
   onReportCreated: (newReport: UsulanUlpReport, allReports: UsulanUlpReport[]) => void;
   onReportsSynced?: (allReports: UsulanUlpReport[]) => void;
-  onDeleteReport?: (reportId: string) => Promise<void>;
+  onDeleteReport?: (report: UsulanUlpReport) => Promise<void>;
   onTriggerSound?: (kind: 'scan' | 'error' | 'commit') => void;
 }
 
@@ -78,6 +80,33 @@ function formatNowTimestamp(): string {
   const mm = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
   return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
+}
+
+function buildUsulanWhatsAppText(report: UsulanUlpReport): string {
+  const mapsUrl = buildGoogleMapsOpenUrl(report.koordinatUsulan, report.judulUsulan);
+  const fotoLinks = Array.isArray(report.fotoLinks)
+    ? report.fotoLinks.map((f) => String(f?.webViewLink || '').trim()).filter(Boolean)
+    : [];
+
+  return [
+    `*USULAN TEKNIK — PLN ULP SINJAI*`,
+    `----------------------------------------`,
+    `• *Waktu Input:* ${report.timestampInput || '-'}`,
+    `• *Tanggal Usulan:* ${report.tanggalUsulan || '-'}`,
+    `• *Jenis / Kategori:* ${report.kategoriUsulan}`,
+    `• *Judul Usulan:* ${report.judulUsulan}`,
+    `• *Penyulang:* ${report.penyulang || '-'}`,
+    `• *Keypoint:* ${report.keypoint || '-'}`,
+    `• *Segment:* ${report.segment || '-'}`,
+    `• *Koordinat:* ${report.koordinatUsulan || '-'}`,
+    ...(mapsUrl ? [`• *Google Maps:* ${mapsUrl}`] : []),
+    `• *Nama Penginput:* ${report.namaPenginput || '-'}`,
+    ...(fotoLinks.length > 0
+      ? [`• *Foto Dokumentasi (${fotoLinks.length}):*\n${fotoLinks.map((u, idx) => `  ${idx + 1}. ${u}`).join('\n')}`]
+      : report.driveFolderUrl
+      ? [`• *Folder Foto:* ${report.driveFolderUrl}`]
+      : [`• *Foto Dokumentasi:* ${report.fotoLinks?.length || 0} foto`]),
+  ].join('\n');
 }
 
 async function compressPhotoForDrive(file: File): Promise<Blob> {
@@ -517,7 +546,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
 
       setSubmitProgressText('Menyimpan data Usulan ULP...');
       let savedReport = localReport;
-      let updatedAllReports = [localReport, ...reports.filter((r) => r.id !== localReport.id)];
+      let serverReports: UsulanUlpReport[] = [];
 
       try {
         const res = await fetch('/api/usulan/reports', {
@@ -530,11 +559,16 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
         if (res.ok && trimmed && !trimmed.startsWith('<')) {
           const data = JSON.parse(trimmed);
           if (data?.report) savedReport = data.report;
-          if (Array.isArray(data?.reports)) updatedAllReports = data.reports;
+          if (Array.isArray(data?.reports)) serverReports = data.reports;
         }
       } catch {
         // Static Netlify hosting fallback: keep localReport in state & localStorage
       }
+
+      const updatedAllReports = mergeUsulanUlpReports(
+        [savedReport, ...reportsRef.current],
+        serverReports
+      );
 
       saveStoredUsulanUlpReports(updatedAllReports);
       onReportCreated(savedReport, updatedAllReports);
@@ -633,49 +667,78 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
     setIsSyncingFromSheet(true);
     setSheetSyncError(null);
     try {
+      let incomingReports: UsulanUlpReport[] = [];
+
+      try {
+        const serverRes = await fetch('/api/usulan/reports');
+        const serverText = await serverRes.text();
+        const trimmedServer = serverText.trim();
+        if (serverRes.ok && trimmedServer && !trimmedServer.startsWith('<')) {
+          const serverData = JSON.parse(trimmedServer);
+          if (Array.isArray(serverData?.reports)) {
+            incomingReports = mergeUsulanUlpReports(incomingReports, serverData.reports);
+          }
+        }
+      } catch {
+        // Ignore if static/offline
+      }
+
       const token = interactive
         ? await resolveActiveGoogleToken()
         : accessToken && !needsAuth
         ? accessToken
         : null;
-      if (!token) {
+
+      if (token) {
+        const res = await fetchUsulanReportsFromTeknikSheet(token);
+        if (res.sheetUrl) {
+          setSheetUrlState(res.sheetUrl);
+        }
+        if (res.reports.length > 0) {
+          incomingReports = mergeUsulanUlpReports(incomingReports, res.reports);
+        }
+        const merged =
+          incomingReports.length > 0
+            ? mergeUsulanUlpReports(reportsRef.current, incomingReports)
+            : reportsRef.current;
+        if (incomingReports.length > 0) {
+          saveStoredUsulanUlpReports(merged);
+          onReportsSynced?.(merged);
+        }
         if (interactive) {
+          try {
+            const syncRes = await syncUsulanReportsToAllTeknikSheets(
+              token,
+              merged,
+              res.spreadsheetId
+            );
+            if (syncRes.primaryMeta?.spreadsheetId) {
+              setSheetUrlState(
+                `https://docs.google.com/spreadsheets/d/${syncRes.primaryMeta.spreadsheetId}/edit#gid=${USULAN_SHEET_GID}`
+              );
+            }
+          } catch {
+            // Keep fetched read data even if format write fails
+          }
+        }
+      } else {
+        const publicReports = await fetchPublicUsulanReportsFromSheetCsv().catch(() => []);
+        if (publicReports.length > 0) {
+          incomingReports = mergeUsulanUlpReports(incomingReports, publicReports);
+        }
+        if (incomingReports.length > 0) {
+          const merged = mergeUsulanUlpReports(reportsRef.current, incomingReports);
+          saveStoredUsulanUlpReports(merged);
+          onReportsSynced?.(merged);
+        } else if (interactive) {
           setSheetSyncError(
             'Sesi Google Workspace belum aktif. Silakan login Google untuk membaca usulan dari Sheet USULAN.'
           );
           onTriggerSound?.('error');
+          return;
         }
-        return;
       }
 
-      const res = await fetchUsulanReportsFromTeknikSheet(token);
-      if (res.sheetUrl) {
-        setSheetUrlState(res.sheetUrl);
-      }
-      const merged =
-        res.reports.length > 0
-          ? mergeUsulanUlpReports(reportsRef.current, res.reports)
-          : reportsRef.current;
-      if (res.reports.length > 0) {
-        saveStoredUsulanUlpReports(merged);
-        onReportsSynced?.(merged);
-      }
-      if (interactive) {
-        try {
-          const syncRes = await syncUsulanReportsToAllTeknikSheets(
-            token,
-            merged,
-            res.spreadsheetId
-          );
-          if (syncRes.primaryMeta?.spreadsheetId) {
-            setSheetUrlState(
-              `https://docs.google.com/spreadsheets/d/${syncRes.primaryMeta.spreadsheetId}/edit#gid=${USULAN_SHEET_GID}`
-            );
-          }
-        } catch {
-          // Keep fetched read data even if format write fails
-        }
-      }
       const now = new Date();
       setLastSyncedLabel(
         `${now.toLocaleDateString('id-ID')} ${now.toLocaleTimeString('id-ID', {
@@ -766,12 +829,55 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
     }
   };
 
+  const handleDeleteUsulanReport = async (targetReport: UsulanUlpReport) => {
+    const updated = (reportsRef.current || reports).filter((r) => r.id !== targetReport.id);
+    saveStoredUsulanUlpReports(updated);
+    onReportsSynced?.(updated);
+    try {
+      await fetch(`/api/usulan/reports/${encodeURIComponent(targetReport.id)}`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // ignore
+    }
+    const token = await resolveActiveGoogleToken();
+    if (token) {
+      try {
+        const syncRes = await deleteUsulanReportFromAllTeknikSheets(token, targetReport, updated);
+        if (syncRes.primaryMeta?.spreadsheetId) {
+          setSheetUrlState(
+            `https://docs.google.com/spreadsheets/d/${syncRes.primaryMeta.spreadsheetId}/edit#gid=${USULAN_SHEET_GID}`
+          );
+        }
+        const now = new Date();
+        setLastSyncedLabel(
+          `${now.toLocaleDateString('id-ID')} ${now.toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}`
+        );
+      } catch (err: any) {
+        console.warn('Gagal sinkronisasi hapus usulan ke Google Spreadsheet:', err);
+      }
+    }
+    if (onDeleteReport) {
+      try {
+        await onDeleteReport(targetReport);
+      } catch {
+        // ignore
+      }
+    }
+    onTriggerSound?.('commit');
+  };
+
   useEffect(() => {
-    if (hasAutoSyncedRef.current || !accessToken || needsAuth) return;
-    hasAutoSyncedRef.current = true;
+    if (hasAutoSyncedRef.current && activeSubTab !== 'maps') return;
+    if (accessToken && !needsAuth) {
+      hasAutoSyncedRef.current = true;
+    }
     handleSyncIncomingFromSheet(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accessToken, needsAuth]);
+  }, [accessToken, needsAuth, activeSubTab]);
 
   const currentMapsUrl = buildGoogleMapsOpenUrl(koordinatUsulan);
 
@@ -825,7 +931,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
           syncError={sheetSyncError}
           onSyncFromSheet={() => handleSyncIncomingFromSheet(true)}
           onCompleteReport={handleCompleteUsulanReport}
-          onDeleteReport={onDeleteReport}
+          onDeleteReport={handleDeleteUsulanReport}
           onTriggerSound={onTriggerSound}
         />
       ) : (
@@ -919,6 +1025,46 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
           <label className="block text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100">
             3. Pilih Segment <span className="text-rose-500">*</span>
           </label>
+
+          {/* Prediksi Segment di Atas Input agar Tidak Tertutup Keyboard */}
+          {isSegmentDropdownOpen && (
+            <div className="mb-2 max-h-56 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800 z-30">
+              <div className="sticky top-0 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300 z-10 shadow-xs">
+                <span>Daftar Prediksi Segment ({filteredSegments.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setIsSegmentDropdownOpen(false)}
+                  className="text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                >
+                  Tutup
+                </button>
+              </div>
+              {filteredSegments.length > 0 ? (
+                filteredSegments.map((seg) => (
+                  <button
+                    key={`${seg.rowNumber}-${seg.segment}-${seg.keypoint}`}
+                    type="button"
+                    onClick={() => handleSelectSegmentCandidate(seg)}
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                  >
+                    <div className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
+                      {seg.segment}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <span>Penyulang: {seg.penyulang}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Keypoint: {seg.keypoint}</span>
+                    </div>
+                  </button>
+                ))
+              ) : (
+                <div className="px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400">
+                  Segment tidak ditemukan.
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -971,44 +1117,6 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
               <span>Pilih Segment</span>
             </button>
           </div>
-
-          {isSegmentDropdownOpen && (
-            <div className="mt-1.5 max-h-60 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl divide-y divide-slate-100 dark:divide-slate-800 z-30">
-              <div className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800/80 flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                <span>Daftar Segment ({filteredSegments.length})</span>
-                <button
-                  type="button"
-                  onClick={() => setIsSegmentDropdownOpen(false)}
-                  className="text-slate-500 hover:text-slate-900 dark:hover:text-white"
-                >
-                  Tutup
-                </button>
-              </div>
-              {filteredSegments.length > 0 ? (
-                filteredSegments.map((seg) => (
-                  <button
-                    key={`${seg.rowNumber}-${seg.segment}-${seg.keypoint}`}
-                    type="button"
-                    onClick={() => handleSelectSegmentCandidate(seg)}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-1"
-                  >
-                    <div className="font-mono font-bold text-xs sm:text-sm text-slate-900 dark:text-white">
-                      {seg.segment}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      <span>Penyulang: {seg.penyulang}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Keypoint: {seg.keypoint}</span>
-                    </div>
-                  </button>
-                ))
-              ) : (
-                <div className="px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400">
-                  Segment tidak ditemukan.
-                </div>
-              )}
-            </div>
-          )}
 
           {confirmedSegment && (
             <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1429,18 +1537,17 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
                 </a>
               )}
               <div className="flex flex-col sm:flex-row gap-2">
-                {successPopup.sheetUrl && (
-                  <a
-                    href={successPopup.sheetUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex-1 min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <FileSpreadsheet className="w-4 h-4 shrink-0" />
-                    <span>Buka Sheet USULAN</span>
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  </a>
-                )}
+                <a
+                  href={`https://api.whatsapp.com/send?text=${encodeURIComponent(
+                    buildUsulanWhatsAppText(successPopup.report)
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>Kirim Hasil ke WA</span>
+                </a>
                 <button
                   type="button"
                   onClick={() => {

@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   Gauge,
   CloudOff,
-  FileSpreadsheet,
   Wifi,
   WifiOff,
   CheckCircle2,
@@ -28,7 +27,6 @@ import {
 import { ULP_SHEET_DEFINITIONS } from '../../utils/spreadsheetSchema';
 import { PengukuranForm } from './PengukuranForm';
 import { OfflineQueueView } from './OfflineQueueView';
-import { MasterGarduModal } from './MasterGarduModal';
 
 interface PengukuranGarduSectionProps {
   accessToken: string | null;
@@ -49,7 +47,6 @@ export const PengukuranGarduSection: React.FC<PengukuranGarduSectionProps> = ({
   const [pendingCount, setPendingCount] = useState<number>(
     () => getPendingSyncRecords(user.usid).total
   );
-  const [isMasterModalOpen, setIsMasterModalOpen] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState<PendingKvaApproval[]>([]);
   const [processingApprovalId, setProcessingApprovalId] = useState<string | null>(null);
   const [approvalBanner, setApprovalBanner] = useState<{
@@ -232,15 +229,6 @@ export const PengukuranGarduSection: React.FC<PengukuranGarduSectionProps> = ({
                 </span>
               )}
             </button>
-
-            <button
-              type="button"
-              onClick={() => setIsMasterModalOpen(true)}
-              className="h-9 px-3.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Kelola Sheet &amp; MASTER_GARDU</span>
-            </button>
           </div>
         </div>
       </div>
@@ -349,14 +337,6 @@ export const PengukuranGarduSection: React.FC<PengukuranGarduSectionProps> = ({
           onPendingCountChange={(cnt) => setPendingCount(cnt)}
         />
       )}
-
-      <MasterGarduModal
-        isOpen={isMasterModalOpen}
-        onClose={() => setIsMasterModalOpen(false)}
-        user={user}
-        substations={substations}
-        onSubstationsUpdated={(updated) => setSubstations(updated)}
-      />
     </div>
   );
 };
