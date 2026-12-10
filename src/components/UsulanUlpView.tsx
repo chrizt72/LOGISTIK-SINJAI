@@ -42,6 +42,10 @@ import {
   USULAN_SHEET_GID,
 } from '../services/googleWorkspace';
 import { buildGoogleMapsOpenUrl } from '../utils/routeDistance';
+import {
+  buildUsulanWhatsAppText,
+  buildUsulanWhatsAppShareUrl,
+} from '../utils/usulanWhatsApp';
 import { UsulanMapsSection, UsulanCoordinatePickerMap } from './UsulanMapsSection';
 
 interface UsulanUlpViewProps {
@@ -80,33 +84,6 @@ function formatNowTimestamp(): string {
   const mm = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
   return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
-}
-
-function buildUsulanWhatsAppText(report: UsulanUlpReport): string {
-  const mapsUrl = buildGoogleMapsOpenUrl(report.koordinatUsulan, report.judulUsulan);
-  const fotoLinks = Array.isArray(report.fotoLinks)
-    ? report.fotoLinks.map((f) => String(f?.webViewLink || '').trim()).filter(Boolean)
-    : [];
-
-  return [
-    `*USULAN TEKNIK — PLN ULP SINJAI*`,
-    `----------------------------------------`,
-    `• *Waktu Input:* ${report.timestampInput || '-'}`,
-    `• *Tanggal Usulan:* ${report.tanggalUsulan || '-'}`,
-    `• *Jenis / Kategori:* ${report.kategoriUsulan}`,
-    `• *Judul Usulan:* ${report.judulUsulan}`,
-    `• *Penyulang:* ${report.penyulang || '-'}`,
-    `• *Keypoint:* ${report.keypoint || '-'}`,
-    `• *Segment:* ${report.segment || '-'}`,
-    `• *Koordinat:* ${report.koordinatUsulan || '-'}`,
-    ...(mapsUrl ? [`• *Google Maps:* ${mapsUrl}`] : []),
-    `• *Nama Penginput:* ${report.namaPenginput || '-'}`,
-    ...(fotoLinks.length > 0
-      ? [`• *Foto Dokumentasi (${fotoLinks.length}):*\n${fotoLinks.map((u, idx) => `  ${idx + 1}. ${u}`).join('\n')}`]
-      : report.driveFolderUrl
-      ? [`• *Folder Foto:* ${report.driveFolderUrl}`]
-      : [`• *Foto Dokumentasi:* ${report.fotoLinks?.length || 0} foto`]),
-  ].join('\n');
 }
 
 async function compressPhotoForDrive(file: File): Promise<Blob> {
@@ -1538,9 +1515,7 @@ export const UsulanUlpView: React.FC<UsulanUlpViewProps> = ({
               )}
               <div className="flex flex-col sm:flex-row gap-2">
                 <a
-                  href={`https://api.whatsapp.com/send?text=${encodeURIComponent(
-                    buildUsulanWhatsAppText(successPopup.report)
-                  )}`}
+                  href={buildUsulanWhatsAppShareUrl(successPopup.report)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="flex-1 min-h-[44px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors"

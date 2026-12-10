@@ -25,6 +25,7 @@ import {
   Trash2,
   Crosshair,
   CheckCircle2,
+  MessageCircle,
 } from 'lucide-react';
 import {
   UsulanUlpKategori,
@@ -36,6 +37,7 @@ import {
   buildGoogleMapsDirectionsUrl,
   ParsedLatLng,
 } from '../utils/routeDistance';
+import { buildUsulanWhatsAppShareUrl } from '../utils/usulanWhatsApp';
 import { useGoogleMapsConfig } from '../utils/mapsConfig';
 
 const DEFAULT_SINJAI_CENTER: google.maps.LatLngLiteral = {
@@ -637,12 +639,22 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
                           <ExternalLink className="w-2.5 h-2.5" />
                         </a>
                       )}
+                      <a
+                        href={buildUsulanWhatsAppShareUrl(selectedItem.report)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 transition-colors"
+                        title="Kirim detail usulan ini ke WhatsApp"
+                      >
+                        <MessageCircle className="w-3 h-3" />
+                        <span>Kirim WA</span>
+                      </a>
                       {selectedItem.googleMapsDirUrl && (
                         <a
                           href={selectedItem.googleMapsDirUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold hover:bg-emerald-700 transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 text-white text-[11px] font-bold hover:bg-sky-700 transition-colors"
                         >
                           <Navigation className="w-3 h-3" />
                           <span>Rute</span>
@@ -845,12 +857,23 @@ export const UsulanMapsSection: React.FC<UsulanMapsSectionProps> = ({
                       </a>
                     )}
 
+                    <a
+                      href={buildUsulanWhatsAppShareUrl(report)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors shadow-xs"
+                      title="Kirim detail usulan ini ke WhatsApp"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Kirim ke WA</span>
+                    </a>
+
                     {googleMapsDirUrl && (
                       <a
                         href={googleMapsDirUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors"
+                        className="min-h-[40px] px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
                         <Navigation className="w-3.5 h-3.5 shrink-0" />
                         <span>Rute</span>
