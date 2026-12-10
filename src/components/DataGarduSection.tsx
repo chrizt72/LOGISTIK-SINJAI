@@ -141,6 +141,7 @@ export const DataGarduSection: React.FC<DataGarduSectionProps> = ({
   const [measurementFilter, setMeasurementFilter] = useState<
     'ALL' | 'MEASURED' | 'UNMEASURED'
   >('ALL');
+  const [statusBebanFilter, setStatusBebanFilter] = useState<string>('ALL');
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [selectedRow, setSelectedRow] = useState<DataGarduSheetRow | null>(null);
 
@@ -234,6 +235,18 @@ export const DataGarduSection: React.FC<DataGarduSectionProps> = ({
       if (measurementFilter === 'MEASURED' && !hasMeasurement) return false;
       if (measurementFilter === 'UNMEASURED' && hasMeasurement) return false;
 
+      if (statusBebanFilter !== 'ALL') {
+        const beban = resolveBebanFields(row, snapshot?.headers);
+        const s = String(beban.statusBeban || '').trim().toUpperCase();
+        if (statusBebanFilter === 'NORMAL') {
+          if (!s.includes('NORMAL')) return false;
+        } else if (statusBebanFilter === 'OVERLOAD') {
+          if (!s.includes('OVERLOAD') && !s.includes('OVER LOAD')) return false;
+        } else if (statusBebanFilter === 'UNDERLOAD') {
+          if (!s.includes('UNDERLOAD') && !s.includes('UNDER LOAD')) return false;
+        }
+      }
+
       if (!q) return true;
       const haystack = [
         row.kodeGardu || '',
@@ -251,12 +264,12 @@ export const DataGarduSection: React.FC<DataGarduSectionProps> = ({
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [rows, penyulangFilter, fasaFilter, measurementFilter, searchQuery]);
+  }, [rows, penyulangFilter, fasaFilter, measurementFilter, statusBebanFilter, searchQuery, snapshot?.headers]);
 
   // Reset to page 1 when filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, penyulangFilter, fasaFilter, measurementFilter]);
+  }, [searchQuery, penyulangFilter, fasaFilter, measurementFilter, statusBebanFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / ITEMS_PER_PAGE));
   const safePage = Math.min(currentPage, totalPages);
@@ -413,7 +426,7 @@ export const DataGarduSection: React.FC<DataGarduSectionProps> = ({
 
       {/* Filter & Pencarian */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <div className="relative sm:col-span-2 lg:col-span-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -453,23 +466,32 @@ export const DataGarduSection: React.FC<DataGarduSectionProps> = ({
             ))}
           </select>
 
-          <div className="flex items-center gap-1.5">
-            <SlidersHorizontal className="w-4 h-4 text-slate-400 shrink-0 hidden sm:block" />
-            <select
-              value={measurementFilter}
-              onChange={(e) =>
-                setMeasurementFilter(
-                  e.target.value as 'ALL' | 'MEASURED' | 'UNMEASURED'
-                )
-              }
-              aria-label="Filter Status Pengukuran"
-              className="w-full min-h-[40px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium"
-            >
-              <option value="ALL">Semua Status Pengukuran</option>
-              <option value="MEASURED">Sudah Ada Pengukuran</option>
-              <option value="UNMEASURED">Belum Ada Pengukuran</option>
-            </select>
-          </div>
+          <select
+            value={measurementFilter}
+            onChange={(e) =>
+              setMeasurementFilter(
+                e.target.value as 'ALL' | 'MEASURED' | 'UNMEASURED'
+              )
+            }
+            aria-label="Filter Status Pengukuran"
+            className="min-h-[40px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium"
+          >
+            <option value="ALL">Semua Status Pengukuran</option>
+            <option value="MEASURED">Sudah Ada Pengukuran</option>
+            <option value="UNMEASURED">Belum Ada Pengukuran</option>
+          </select>
+
+          <select
+            value={statusBebanFilter}
+            onChange={(e) => setStatusBebanFilter(e.target.value)}
+            aria-label="Filter Status Beban"
+            className="min-h-[40px] px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white font-medium"
+          >
+            <option value="ALL">Semua Status Beban</option>
+            <option value="NORMAL">Normal</option>
+            <option value="OVERLOAD">Overload</option>
+            <option value="UNDERLOAD">Underload</option>
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
